@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import { db } from "@/db";
 import { deposits } from "@/db/schema";
-import { creditDeposit } from "@/lib/store";
+import { creditDeposit, UserError } from "@/lib/store";
 import { notifyDeposit, sendMessage } from "@/lib/telegram";
 import { botStrings } from "@/i18n/bot";
 import { getSolanaConfig } from "@/lib/solana";
@@ -17,7 +17,7 @@ type UsdcTransfer = {
 };
 
 type LookupResult =
-  | { status: "pending" | "not_found" }
+  | { status: "pending" | "not_found" | "failed" }
   | {
       status: "confirmed";
       transfers: UsdcTransfer[];
@@ -61,12 +61,8 @@ async function lookupSolanaUsdcTransfers(signature: string): Promise<LookupResul
     }>("getSignatureStatuses", [[sig], { searchTransactionHistory: true }]);
 
     const sigStatus = statusResp && statusResp.value ? statusResp.value[0] : null;
-    if (!sigStatus) {
-      return { status: "not_found" };
-    }
-    if (sigStatus.err) {
-      return { status: "not_found" };
-    }
+    if (!sigStatus) return { status: "pending" };
+    if (sigStatus.err) return { status: "failed" };
 
     const tx = await rpcCall<{
       meta?: {
@@ -101,9 +97,7 @@ async function lookupSolanaUsdcTransfers(signature: string): Promise<LookupResul
     if (!tx) {
       return { status: "pending" };
     }
-    if (tx.meta && tx.meta.err) {
-      return { status: "not_found" };
-    }
+    if (tx.meta && tx.meta.err) return { status: "failed" };
 
     const rawKeys =
       (tx.transaction &&
@@ -240,6 +234,7 @@ export async function settleSolanaDeposit(
   if (dep.credited || !dep.txHash || !dep.fromAddress) {
     return { credited: dep.credited, status: dep.status };
   }
+  const verifiedBefore = ["confirmed", "credit_deferred", "credit_deferred_limit"].includes(dep.status);
 
   const lookup = await lookupSolanaUsdcTransfers(dep.txHash);
   const mark = (status: string) =>
@@ -249,18 +244,22 @@ export async function settleSolanaDeposit(
       .where(eq(deposits.id, dep.id));
 
   if (lookup.status === "pending") {
-    await mark("pending");
-    return { credited: false, status: "pending" };
+    if (!verifiedBefore) await mark("pending");
+    return { credited: false, status: verifiedBefore ? dep.status : "pending" };
   }
   if (lookup.status === "not_found") {
-    await mark("failed");
-    return { credited: false, status: "failed" };
+    if (!verifiedBefore) await mark("failed");
+    return { credited: false, status: verifiedBefore ? dep.status : "failed" };
+  }
+  if (lookup.status === "failed") {
+    if (!verifiedBefore) await mark("failed");
+    return { credited: false, status: verifiedBefore ? dep.status : "failed" };
   }
 
   const units = sumUsdcTransfers(lookup, dep.fromAddress, treasuryAddress);
   if (units <= BigInt(0)) {
-    await mark("failed");
-    return { credited: false, status: "failed" };
+    if (!verifiedBefore) await mark("failed");
+    return { credited: false, status: verifiedBefore ? dep.status : "failed" };
   }
 
   const amount = fromUsdcUnits(units);
@@ -275,9 +274,16 @@ export async function settleSolanaDeposit(
     })
     .where(eq(deposits.id, dep.id));
 
-  const result = await creditDeposit(dep.id, "finished");
-  await afterCredit(result, amount);
-  return { credited: true, status: "finished" };
+  try {
+    const result = await creditDeposit(dep.id, "finished");
+    await afterCredit(result, amount);
+    return { credited: true, status: "finished" };
+  } catch (error) {
+    if (error instanceof UserError && error.code === "depositLimit") {
+      return { credited: false, status: "credit_deferred_limit" };
+    }
+    throw error;
+  }
 }
 
 /**
@@ -285,20 +291,24 @@ export async function settleSolanaDeposit(
  * the scanner (no TXID needed). Re-verified on Solana first.
  * Returns false if already known / not genuine.
  */
-export async function creditOnchain(userId: number, txid: string, from: string) {
+export async function creditOnchain(
+  userId: number,
+  txid: string,
+  from: string,
+): Promise<"ignored" | "credited" | "deferred"> {
   const { treasuryAddress } = getSolanaConfig();
-  if (!treasuryAddress) return false;
+  if (!treasuryAddress) return "ignored";
 
   const known = (
     await db.select({ id: deposits.id }).from(deposits).where(eq(deposits.txHash, txid)).limit(1)
   )[0];
-  if (known) return false;
+  if (known) return "ignored";
 
   const lookup = await lookupSolanaUsdcTransfers(txid);
-  if (lookup.status !== "confirmed") return false;
+  if (lookup.status !== "confirmed") return "ignored";
 
   const units = sumUsdcTransfers(lookup, from, treasuryAddress);
-  if (units <= BigInt(0)) return false;
+  if (units <= BigInt(0)) return "ignored";
 
   const amount = fromUsdcUnits(units);
   let depId: number;
@@ -319,11 +329,18 @@ export async function creditOnchain(userId: number, txid: string, from: string) 
         .returning()
     )[0].id;
   } catch {
-    return false; // unique tx_hash: someone else credited it a moment ago
+    return "ignored"; // unique tx_hash: someone else recorded it a moment ago
   }
 
-  const result = await creditDeposit(depId, "finished");
-  await afterCredit(result, amount);
-  return true;
+  try {
+    const result = await creditDeposit(depId, "finished");
+    await afterCredit(result, amount);
+    return "credited";
+  } catch (error) {
+    if (error instanceof UserError && error.code === "depositLimit") {
+      return "deferred";
+    }
+    throw error;
+  }
 }
 

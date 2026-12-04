@@ -11,6 +11,16 @@ import { isTicketSerial } from "@/lib/ticketSerial";
 
 export const dynamic = "force-dynamic";
 
+function safeDecodeSerial(serial: unknown): string {
+  const raw = Array.isArray(serial) ? serial[0] : serial;
+  if (typeof raw !== "string") return "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export default async function TicketPage({ params }: PageProps<"/[locale]/ticket/[serial]">) {
   const { locale, serial } = await params;
   if (!isLocale(locale)) notFound();
@@ -19,7 +29,7 @@ export default async function TicketPage({ params }: PageProps<"/[locale]/ticket
   const v = d.verification;
   const home = `/${locale}`;
   let ticket = null;
-  const decoded = decodeURIComponent(serial);
+  const decoded = safeDecodeSerial(serial);
   if (isPreviewFallbackEnabled() && isTicketSerial(decoded)) {
     ticket = previewTicketBySerial(decoded);
   }

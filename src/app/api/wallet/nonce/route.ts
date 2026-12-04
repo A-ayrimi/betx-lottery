@@ -10,6 +10,8 @@ import {
 } from "@/lib/solana";
 import { UserError } from "@/lib/store";
 import { handleError, maintenanceBlocked } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
+import { parseJson, walletNonceSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +19,7 @@ function resolveRequestUri(req: NextRequest): string {
   const originHeader = req.headers.get("origin")?.trim();
   if (originHeader) {
     try {
+    assertLiveDbMutationsAllowed();
       return new URL(originHeader).origin;
     } catch {
       // اگر هدر نامعتبر بود به مرحله بعد می‌رویم
@@ -31,11 +34,12 @@ function resolveRequestUri(req: NextRequest): string {
 /** Step 1 of Sign-In with Solana: issue a one-time message for the wallet to sign. */
 export async function POST(req: NextRequest) {
   try {
+    assertLiveDbMutationsAllowed();
     const blocked = maintenanceBlocked();
     if (blocked) return blocked;
     await limitByIp("nonce", 20);
-    const body = await req.json().catch(() => ({}));
-    const rawAddress = String(body?.address ?? "").trim();
+    const body = parseJson(walletNonceSchema, await req.json().catch(() => ({})));
+    const rawAddress = body.address;
 
     if (!isValidSolanaAddress(rawAddress)) {
       throw new UserError("badAddress");

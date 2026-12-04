@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS "tier_policy_versions" (
   "status" text DEFAULT 'ACTIVE' NOT NULL,
   "effective_at" timestamp with time zone DEFAULT now() NOT NULL,
   "created_at" timestamp with time zone DEFAULT now() NOT NULL,
-  CONSTRAINT "tier_policy_versions_winners_valid" CHECK (jsonb_array_length("winner_amounts_usd") = 3),
+  CONSTRAINT "tier_policy_versions_winners_valid" CHECK (jsonb_array_length("winner_amounts_usd") >= 1),
   CONSTRAINT "tier_policy_versions_percentages_valid" CHECK ((("prize_percent" + "vault_percent" + "site_percent") = 100)),
   CONSTRAINT "tier_policy_versions_vault_split_valid" CHECK ((("vault_growth_percent" + "vault_development_percent") = 100)),
   CONSTRAINT "tier_policy_versions_referral_timing_valid" CHECK ("referral_event_timing" = 'POST_SETTLEMENT'),
@@ -70,13 +70,13 @@ ON CONFLICT ("code") DO NOTHING;
 INSERT INTO "tier_policy_versions" ("tier_id", "version", "price_usd", "capacity", "prize_percent", "vault_percent", "site_percent", "winner_amounts_usd", "consolation_rewards")
 SELECT t."id", 1, t."price_usd", t."ticket_capacity", t."prize_percentage", t."treasury_percentage", t."admin_percentage",
   CASE t."code"
-    WHEN 'starter_1' THEN '["30","5","2.50"]'::jsonb
-    WHEN 'bronze_5' THEN '["120","20","10"]'::jsonb
-    WHEN 'silver_10' THEN '["180","30","15"]'::jsonb
-    WHEN 'gold_25' THEN '["300","50","25"]'::jsonb
-    WHEN 'platinum_50' THEN '["650","100","50"]'::jsonb
-    WHEN 'diamond_100' THEN '["975","150","75"]'::jsonb
-    WHEN 'vip_whale_200' THEN '["1300","200","100"]'::jsonb
+    WHEN 'starter_1' THEN '["37.50"]'::jsonb
+    WHEN 'bronze_5' THEN '["150.00"]'::jsonb
+    WHEN 'silver_10' THEN '["225.00"]'::jsonb
+    WHEN 'gold_25' THEN '["375.00"]'::jsonb
+    WHEN 'platinum_50' THEN '["800.00"]'::jsonb
+    WHEN 'diamond_100' THEN '["1200.00"]'::jsonb
+    WHEN 'vip_whale_200' THEN '["1600.00"]'::jsonb
   END,
   '[{"amount_usd":"0.05","probability_percent":45},{"amount_usd":"0.10","probability_percent":30},{"amount_usd":"0.25","probability_percent":15},{"amount_usd":"0.50","probability_percent":7},{"amount_usd":"1.00","probability_percent":3}]'::jsonb
 FROM "ticket_tiers" t

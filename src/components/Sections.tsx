@@ -1,12 +1,28 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useState } from "react";
 import { motion } from "framer-motion";
 import { useApp } from "./AppProvider";
 import { Logo, Mark } from "./Logo";
+import { BalanceBadge } from "./BalanceBadge";
 import { formatPadded, usd } from "@/lib/format";
-import { useSelectedPayoutVars } from "@/lib/payoutCopy";
+import { payoutVars, useSelectedPayoutVars } from "@/lib/payoutCopy";
+import { LTR_PAYOUT_KEYS } from "@/lib/ltrCopyKeys";
+import { LtrTemplate, LtrToken } from "./LtrText";
 import { useI18n } from "@/i18n/client";
+import { config } from "@/lib/config";
+import { buildReferralUrl } from "@/lib/referralUrl";
+
+const STARTER_PAYOUT_TIER = {
+  priceUsd: 1,
+  capacity: 50,
+  prize: 37.5,
+  treasury: 7.5,
+  admin: 5,
+  prizePercentage: 75,
+  treasuryPercentage: 15,
+  adminPercentage: 10,
+};
 
 const subscribeToLocation = () => () => {};
 const getLocationOrigin = () => window.location.origin;
@@ -57,7 +73,7 @@ export function WinnersTicker() {
   if (rows.length === 0) {
     return (
       <div role={dataUnavailable ? "alert" : "status"} className="border-y border-rule bg-[#07110e] px-4 py-4 text-center text-sm text-mint">
-        {dataUnavailable ? d.errors.unavailable : loading ? d.vaultChart.loading : t(d.board.noDraws, payout)}
+        {dataUnavailable ? d.errors.unavailable : loading ? d.vaultChart.loading : <LtrTemplate template={d.board.noDraws} vars={payout} keys={LTR_PAYOUT_KEYS} />}
       </div>
     );
   }
@@ -66,8 +82,8 @@ export function WinnersTicker() {
     <div dir="ltr" className="relative overflow-hidden border-y border-rule bg-[#07110e] py-4">
       <div className="grain absolute inset-0" />
       <div className="relative flex flex-wrap justify-center gap-x-10 gap-y-3">
-        {rows.map((w) => (
-          <span key={w.roundId} className="flex items-center gap-3 text-sm">
+        {rows.map((w, idx) => (
+          <span key={`${w.roundId}-${w.winningSerial ?? w.winnerName}-${idx}`} className="flex items-center gap-3 text-sm">
             <span className="text-foil">◆</span>
             <span className="text-mint">{d.board.historyHeaders[1]}</span>
             <span className="text-white">{w.winnerName}</span>
@@ -84,8 +100,9 @@ export function WinnersTicker() {
 /* ------------------------------------------------------------------ prizes */
 
 export function Prizes() {
-  const { d, t } = useI18n();
+  const { d, locale } = useI18n();
   const payout = useSelectedPayoutVars();
+  const starterPayout = payoutVars(STARTER_PAYOUT_TIER, locale);
   const tones = ["gold", "neon", "plain", "plain"];
   return (
     <section id="prizes" className="relative py-20 lg:py-28">
@@ -98,26 +115,30 @@ export function Prizes() {
               <br />
               <span className="neon-text">{d.prizes.titleNeon}</span>
             </h2>
-            <p className="mt-5 max-w-[46ch] text-[15px] leading-8 text-mint">{t(d.prizes.body, payout)}</p>
+            <p className="mt-5 max-w-[46ch] text-[15px] leading-8 text-mint">
+              <LtrTemplate template={d.prizes.body} vars={payout} keys={LTR_PAYOUT_KEYS} />
+            </p>
             <div className="mt-8 grid grid-cols-2 gap-4">
               <div>
-                <p className="micro text-mint">{d.hero.treasuryAllocation}</p>
-                <p dir="ltr" className="font-display tnum text-start text-[clamp(2.4rem,6vw,4rem)] font-bold leading-none text-foil">
+                <p className="micro text-mint">{d.prizes.treasuryShare}</p>
+                <LtrToken className="font-display tnum block text-start text-[clamp(2.4rem,6vw,4rem)] font-bold leading-none text-foil">
                   {payout.treasuryPct}
-                </p>
+                </LtrToken>
               </div>
               <div>
-                <p className="micro text-mint">{d.hero.adminEarnings}</p>
-                <p dir="ltr" className="font-display tnum text-start text-[clamp(2.4rem,6vw,4rem)] font-bold leading-none text-foil">
+                <p className="micro text-mint">{d.prizes.adminShare}</p>
+                <LtrToken className="font-display tnum block text-start text-[clamp(2.4rem,6vw,4rem)] font-bold leading-none text-foil">
                   {payout.adminPct}
-                </p>
+                </LtrToken>
               </div>
             </div>
             <div className="mt-6 flex items-center gap-4 rounded-2xl border border-neon/25 bg-neon/[0.06] px-5 py-4">
-              <p dir="ltr" className="font-display tnum text-3xl font-bold text-neon-2">{payout.prizePct}</p>
+              <LtrToken className="font-display tnum text-3xl font-bold text-neon-2">{payout.prizePct}</LtrToken>
               <div>
                 <p className="micro text-neon-2">{d.prizes.rtp}</p>
-                <p className="mt-1 text-[13px] leading-6 text-mint">{t(d.prizes.rtpNote, payout)}</p>
+                <p className="mt-1 text-[13px] leading-6 text-mint">
+                  <LtrTemplate template={d.prizes.rtpNote} vars={payout} keys={LTR_PAYOUT_KEYS} />
+                </p>
               </div>
             </div>
           </div>
@@ -129,28 +150,32 @@ export function Prizes() {
                   <p key={h} className="micro text-mint">{h}</p>
                 ))}
               </div>
-              {d.prizes.rows.map((r, i) => (
-                <motion.div
-                  key={r.name}
-                  initial={{ opacity: 0, y: 10 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true, margin: "-30px" }}
-                  transition={{ duration: 0.45 }}
-                  className="grid grid-cols-[1.4fr_1fr_1.3fr_1fr] items-center gap-3 border-b border-rule/60 px-6 py-5 transition-colors last:border-b-0 hover:bg-white/[0.03]"
-                >
-                  <p className="text-[14px] font-bold text-white">{r.name}</p>
-                  <p
-                    dir="ltr"
-                    className={`font-display tnum text-start text-[15px] font-bold ${
-                      tones[i] === "gold" ? "text-foil" : tones[i] === "neon" ? "text-neon-2" : "text-white"
-                    }`}
+              {d.prizes.rows.map((r, i) => {
+                const rowPayout = i === 4 ? starterPayout : payout;
+                return (
+                  <motion.div
+                    key={r.name}
+                    initial={{ opacity: 0, y: 10 }}
+                    whileInView={{ opacity: 1, y: 0 }}
+                    viewport={{ once: true, margin: "-30px" }}
+                    transition={{ duration: 0.45 }}
+                    className="grid grid-cols-[1.4fr_1fr_1.3fr_1fr] items-center gap-3 border-b border-rule/60 px-6 py-5 transition-colors last:border-b-0 hover:bg-white/[0.03]"
                   >
-                    {t(r.amount, payout)}
-                  </p>
-                  <p className="text-[13px] leading-6 text-mint">{t(r.how, payout)}</p>
-                  <p className="text-[12px] text-mint/80">{t(r.when, payout)}</p>
-                </motion.div>
-              ))}
+                    <p className="text-[14px] font-bold text-white">{r.name}</p>
+                    <LtrToken
+                      className={`font-display tnum text-start text-[15px] font-bold ${
+                        tones[i] === "gold" ? "text-foil" : tones[i] === "neon" ? "text-neon-2" : "text-white"
+                      }`}
+                    >
+                      <LtrTemplate template={r.amount} vars={rowPayout} keys={LTR_PAYOUT_KEYS} />
+                    </LtrToken>
+                    <p className="text-[13px] leading-6 text-mint">
+                      <LtrTemplate template={r.how} vars={rowPayout} keys={LTR_PAYOUT_KEYS} />
+                    </p>
+                    <p className="text-[12px] text-mint/80">{r.when}</p>
+                  </motion.div>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -193,7 +218,9 @@ export function HowItWorks() {
               </p>
               <div>
                 <h3 className="text-2xl font-black text-white">{s.t}</h3>
-                <p className="mt-3 max-w-[62ch] text-[15px] leading-9 text-mint">{t(s.d, payout)}</p>
+                <p className="mt-3 max-w-[62ch] text-[15px] leading-9 text-mint">
+                  <LtrTemplate template={s.d} vars={payout} keys={LTR_PAYOUT_KEYS} />
+                </p>
               </div>
             </motion.div>
           ))}
@@ -246,8 +273,8 @@ export function Leaderboard() {
           <p className="micro text-neon-2">{d.board.recentKicker}</p>
           <h2 className="mt-4 text-[clamp(1.9rem,4.4vw,2.9rem)] font-black leading-[1.15] text-white">{d.board.recentTitle}</h2>
           <div className="mt-8 space-y-3">
-            {winners.slice(0, 5).map((w) => (
-              <div key={w.roundId} className="flex items-center justify-between gap-4 rounded-2xl border border-rule bg-white/[0.02] px-5 py-4">
+            {winners.slice(0, 5).map((w, idx) => (
+            <div key={`${w.roundId}-${w.winningSerial ?? w.winnerName}-${idx}`} className="flex items-center justify-between gap-4 rounded-2xl border border-rule bg-white/[0.02] px-5 py-4">
                 <div className="flex items-center gap-3">
                   <Mark className="h-8 w-8 text-foil/80" />
                   <div>
@@ -266,7 +293,7 @@ export function Leaderboard() {
             ))}
             {winners.length === 0 ? (
               <p role={dataUnavailable ? "alert" : "status"} className="rounded-2xl border border-rule px-5 py-8 text-center text-sm text-mint">
-                {dataUnavailable ? d.errors.unavailable : loading ? d.vaultChart.loading : t(d.board.noDraws, payout)}
+                {dataUnavailable ? d.errors.unavailable : loading ? d.vaultChart.loading : <LtrTemplate template={d.board.noDraws} vars={payout} keys={LTR_PAYOUT_KEYS} />}
               </p>
             ) : null}
           </div>
@@ -283,9 +310,12 @@ export function Invite() {
   const { d, t, locale } = useI18n();
   const code = state?.user?.referralCode ?? null;
   const bot = state?.config.botUsername;
-  const origin = useSyncExternalStore(subscribeToLocation, getLocationOrigin, getServerLocationOrigin);
-  const full = code ? (bot ? `https://t.me/${bot}?start=ref_${code}` : `${origin}/?ref=${code}`) : "";
-  const link = code ? full.replace(/^https?:\/\//, "") : d.invite.loginForLink;
+  // Use canonical APP_URL in production, browser origin in development.
+  // `config.appUrl` is provided by the server in production; falls back to localhost in dev.
+  const canonicalOrigin = process.env.NODE_ENV === "production" ? (config.appUrl || "") : "";
+  const full = code ? buildReferralUrl({ code, botUsername: bot, canonicalOrigin, origin: window.location.origin }) : "";
+  const link = code ? (full ? full.replace(/^https?:\/\//, "") : "") : d.invite.loginForLink;
+  const referralAvailable = code && full ? true : false;
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -314,7 +344,7 @@ export function Invite() {
                 <span className="gold-text">{d.invite.titleGold}</span>
               </h2>
               <p className="mt-5 max-w-[52ch] text-[15px] leading-9 text-mint">
-                {t(d.invite.body, { bonus: `${usd(state?.config.referralDepositBonus ?? 0.5, locale)}` })}
+                {t(d.invite.body)}
               </p>
 
               <div className="mt-5 rounded-2xl border border-foil/30 bg-foil/[0.06] px-4 py-3">
@@ -326,22 +356,42 @@ export function Invite() {
               </div>
 
               <div className="mt-8 flex flex-wrap items-center gap-3">
-                <div dir="ltr" className="min-w-0 flex-1 overflow-hidden rounded-2xl border border-rule bg-black/35 px-5 py-4">
-                  <p className="micro text-mint">{d.invite.linkLabel}</p>
-                  <p className="font-display mt-1.5 truncate text-[15px] tracking-[0.04em] text-neon-2">{link}</p>
+                <div className="min-w-0 flex-1 overflow-hidden rounded-2xl border border-rule bg-black/35 px-5 py-4">
+                  {referralAvailable ? (
+                    <div dir="ltr" className="min-w-0 flex-1 overflow-hidden rounded-2xl border border-rule bg-black/35 px-5 py-4">
+                      <p className="micro text-mint">{d.invite.linkLabel}</p>
+                      <input
+                        readOnly
+                        className="font-display mt-1.5 truncate text-[15px] tracking-[0.04em] text-neon-2"
+                        value={link}
+                        defaultValue={link}
+                      />
+                      <button onClick={code ? copy : undefined} disabled={!code} className="btn-neon focus-ring rounded-2xl px-7 py-4 text-base font-bold">
+                        {copied ? d.invite.copied : d.invite.copy}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="min-w-0 flex-1 overflow-hidden rounded-2xl border border-rule bg-black/35 px-5 py-4">
+                      <p className="micro text-mint">{d.invite.linkLabel}</p>
+                      <p className="text-mint/60 text-[12px]">{d.invite.unavailable}</p>
+                      <button disabled className="btn-neon focus-ring rounded-2xl px-7 py-4 text-base font-bold opacity-50">
+                        {d.invite.copy}
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <button onClick={copy} className="btn-neon focus-ring rounded-2xl px-7 py-4 text-base font-bold">
-                  {copied ? d.invite.copied : d.invite.copy}
-                </button>
               </div>
 
-              <div className="mt-8 grid grid-cols-3 gap-4">
-                {d.invite.stats.map((s) => (
-                  <div key={s.l} className="rounded-2xl border border-rule bg-white/[0.03] px-4 py-4">
-                    <p dir="ltr" className="font-display tnum text-start text-2xl font-bold text-white">{s.v}</p>
-                    <p className="mt-1 text-[11px] leading-5 text-mint">{s.l}</p>
-                  </div>
-                ))}
+              <div className="mt-8 flex flex-col gap-3">
+                <p className="text-sm text-mint/80">
+                  <strong>{t("invite.benefit1")}</strong> {t("invite.benefit1Body")}
+                </p>
+                <p className="text-sm text-mint/80">
+                  <strong>{t("invite.benefit2")}</strong> {t("invite.benefit2Body")}
+                </p>
+                <p className="text-sm text-mint/80">
+                  <strong>{t("invite.benefit3")}</strong> {t("invite.benefit3Body")}
+                </p>
               </div>
             </div>
 
@@ -385,10 +435,14 @@ export function Faq() {
           {d.faq.items.map((f) => (
             <details key={f.q} className="group rounded-2xl border border-rule bg-white/[0.02] px-6 py-5 transition-colors hover:border-mint/30">
               <summary className="flex items-center justify-between gap-4">
-                <span className="text-[15px] font-bold text-white">{t(f.q, payout)}</span>
+                <span className="text-[15px] font-bold text-white">
+                  <LtrTemplate template={f.q} vars={payout} keys={LTR_PAYOUT_KEYS} />
+                </span>
                 <span className="faq-plus shrink-0 text-2xl leading-none text-foil transition-transform duration-300">+</span>
               </summary>
-              <p className="mt-4 text-[14px] leading-8 text-mint">{t(f.a, payout)}</p>
+              <p className="mt-4 text-[14px] leading-8 text-mint">
+                <LtrTemplate template={f.a} vars={payout} keys={LTR_PAYOUT_KEYS} />
+              </p>
             </details>
           ))}
         </div>
@@ -403,9 +457,10 @@ export function SiteFooter({ year }: { year: number }) {
   const { state, dataUnavailable, demoEnabled } = useApp();
   const { d, t, n, href, locale } = useI18n();
   const cfg = state?.config;
-  const payout = useSelectedPayoutVars();
+  const demo = demoEnabled || Boolean(state && !state.config.live);
+  const ledgerAvailable = Boolean(state && !dataUnavailable && state.vault.ledgerStatus === "verified");
   return (
-    <footer className="relative overflow-hidden border-t border-rule bg-[#07110e]">
+    <footer className="relative overflow-hidden border-t border-white/10 bg-[#070c16]">
       <div className="guilloche pointer-events-none absolute inset-0 opacity-60" />
       <div className="relative mx-auto max-w-[1240px] px-4 py-16 sm:px-6">
         <div className="flex flex-col gap-10 lg:flex-row lg:items-start lg:justify-between">
@@ -413,7 +468,9 @@ export function SiteFooter({ year }: { year: number }) {
             <span dir="ltr" className="inline-block">
               <Logo />
             </span>
-            <p className="mt-6 max-w-[42ch] text-[15px] leading-8 text-mint">{t(d.footer.about, payout)}</p>
+            <p className="mt-6 max-w-[42ch] text-[15px] leading-8 text-mint">
+                {d.footer.about}
+            </p>
             <a
               href={href("/install")}
               className="btn-neon focus-ring mt-6 inline-flex items-center gap-2 rounded-xl px-5 py-3 text-sm font-bold"
@@ -443,50 +500,57 @@ export function SiteFooter({ year }: { year: number }) {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-10 sm:grid-cols-3 [&>*]:min-w-0">
+          <div className="grid w-full gap-8 sm:grid-cols-2 xl:max-w-[760px] xl:grid-cols-4 [&>*]:min-w-0">
             <div>
               <p className="micro text-foil">{d.footer.product}</p>
-              <ul className="mt-4 space-y-3 text-[13px] text-mint">
-                <li><a className="hover:text-white" href="#pool">{d.footer.pool}</a></li>
-                <li><a className="hover:text-white" href="#wheel">{d.footer.wheel}</a></li>
-                <li><a className="hover:text-white" href="#prizes">{d.footer.prizes}</a></li>
-                <li><a className="hover:text-white" href="#invite">{d.footer.invite}</a></li>
-                <li><a className="hover:text-white" href="#faq">{d.footer.faq}</a></li>
+              <ul className="mt-4 space-y-3 text-[13px] text-slate-300">
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/pools")}>{d.footer.pool}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/wheel")}>{d.footer.wheel}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/referrals")}>{d.footer.invite}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/jackpot")}>{d.platformNav.jackpot}</a></li>
               </ul>
             </div>
             <div>
-              <p className="micro text-foil">{d.footer.legal}</p>
-              <ul className="mt-4 space-y-3 text-[13px] text-mint">
-                <li><a className="hover:text-white" href={href("/verify")}>{d.board.historyTitle}</a></li>
-                <li><a className="hover:text-white" href={href("/install")}>{d.pwa.pwaMenu}</a></li>
-                <li><a className="hover:text-white" href={href("/terms")}>{d.footer.terms}</a></li>
-                <li><a className="hover:text-white" href={href("/privacy")}>{d.footer.privacy}</a></li>
-                <li><a className="hover:text-white" href={href("/responsible-gaming")}>{d.footer.responsible}</a></li>
-                {cfg?.supportEmail ? (
-                  <li><a dir="ltr" className="hover:text-white" href={`mailto:${cfg.supportEmail}`}>{cfg.supportEmail}</a></li>
-                ) : null}
+              <p className="micro text-foil">{d.platformNav.account}</p>
+              <ul className="mt-4 space-y-3 text-[13px] text-slate-300">
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/dashboard")}>{d.platformNav.dashboard}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/wallet")}>{d.platformNav.wallet}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/history")}>{d.myTickets.title}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/leaderboard")}>{d.platformNav.leaderboard}</a></li>
               </ul>
             </div>
             <div>
-              <p className="micro text-foil">{d.footer.vault}</p>
-              <p dir="ltr" className="font-display tnum mt-4 text-start text-2xl font-bold text-white">
-                {state ? `${usd(state.vault.balance, locale)}` : d.ui.noData}
+              <p className="micro text-foil">{d.platformNav.help}</p>
+              <ul className="mt-4 space-y-3 text-[13px] text-slate-300">
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/verify")}>{d.platformNav.verify}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/treasury")}>{d.platformNav.treasury}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/responsible-gaming")}>{d.footer.responsible}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/help")}>{d.footer.faq}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/terms")}>{d.footer.terms}</a></li>
+                <li><a className="focus-ring rounded hover:text-foil" href={href("/privacy")}>{d.footer.privacy}</a></li>
+                {cfg?.supportEmail ? <li><a dir="ltr" className="focus-ring rounded hover:text-foil" href={`mailto:${cfg.supportEmail}`}>{cfg.supportEmail}</a></li> : null}
+              </ul>
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="micro text-foil">{d.phase2.transparency.ledgerBalance}</p>
+                <BalanceBadge kind={demo ? "demo" : "ledger"} />
+              </div>
+              <p dir="ltr" className="font-display tabular-nums mt-4 text-start text-2xl font-bold text-white">
+                {ledgerAvailable && state ? usd(state.vault.balance, locale) : d.ui.noData}
               </p>
-              <p className="mt-1 text-[12px] text-mint">
-                {state
+              <p className="mt-1 text-[12px] leading-6 text-slate-300">
+                {ledgerAvailable && state
                   ? t(d.footer.vaultNote, { n: n(state.vault.roundsCompleted) })
-                  : dataUnavailable
-                    ? d.errors.unavailable
-                    : demoEnabled
-                      ? d.wc.demoBadge
-                      : d.errors.unavailable}
+                  : d.homePage.ledgerUnavailable}
               </p>
+              <p className="mt-2 text-[10px] leading-5 text-slate-400">{d.homePage.ledgerNote}</p>
             </div>
           </div>
         </div>
 
         <div className="rule-x mt-12" />
-        <div className="mt-8 flex flex-col items-start justify-between gap-4 text-[12px] leading-6 text-mint/70 sm:flex-row sm:items-center">
+        <div className="mt-8 flex flex-col items-start justify-between gap-4 text-[12px] leading-6 text-slate-400 sm:flex-row sm:items-center">
           <div>
             <p>
               © {formatPadded(year, locale, 4)} {cfg?.company ?? "BETX"} — {d.footer.rights} {cfg?.live ? d.footer.live : d.footer.demo}

@@ -7,12 +7,11 @@ import { usd } from "@/lib/format";
 import { useI18n } from "@/i18n/client";
 import { BalanceBadge } from "./BalanceBadge";
 import { DepositCard } from "./DepositCard";
-import { TicketSerialRow } from "./TicketDetails";
 
 
 export function Wallet() {
-  const { state, withdraw, setToast, isDemoSession, isPreview, loading, dataUnavailable, demoEnabled } = useApp();
-  const { d, t, n, ago, date, dir: direction, locale } = useI18n();
+  const { state, withdraw, setToast, isDemoSession, isPreview, loading, dataUnavailable, demoEnabled, openWalletConnect } = useApp();
+  const { d, t, n, date, dir: direction, locale } = useI18n();
   const [busy, setBusy] = useState<"dep" | "wd" | null>(null);
   const [wd, setWd] = useState({ amount: "", address: "" });
 
@@ -36,7 +35,6 @@ export function Wallet() {
         : d.wc.paymentsPausedBadge
       : d.wallet.demoBadge;
   const excluded = user?.selfExcludedUntil ?? null;
-  const statusLabel = (s: string) => (d.wallet.status as Record<string, string>)[s] ?? s;
 
   const onWithdraw = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,10 +53,10 @@ export function Wallet() {
         <div className="flex flex-wrap items-end justify-between gap-6">
           <div>
             <p className="micro text-neon-2">{d.wallet.kicker}</p>
-            <h2 className="mt-4 text-[clamp(2rem,4.8vw,3.3rem)] font-black leading-[1.12] text-white">
+            <h1 className="mt-4 text-[clamp(2rem,4.8vw,3.3rem)] font-black leading-[1.12] text-white">
               {d.wallet.title1}
               <span className="gold-text">{d.wallet.titleGold}</span>
-            </h2>
+            </h1>
             <p className="mt-4 max-w-[60ch] text-[15px] leading-8 text-mint">{bodyText}</p>
           </div>
           {statusBadge ? (
@@ -126,12 +124,12 @@ export function Wallet() {
             <label className="mt-5 block">
               <span className="micro text-mint">{t(d.wallet.amountMin, { min: `${usd(cfg?.minWithdraw ?? 5, locale)}` })}</span>
               <input
-                dir={direction}
+                dir="ltr"
                 aria-label={d.wallet.amountMin.replace("{min}", `${usd(cfg?.minWithdraw ?? 5, locale)}`)}
                 inputMode="decimal"
                 value={wd.amount}
                 onChange={(e) => setWd({ ...wd, amount: e.target.value.replace(/[^0-9.]/g, "") })}
-                placeholder={locale === "fa" ? usd(15, locale) : "15.00"}
+                placeholder={usd(15, locale)}
                 className="focus-ring mt-2 w-full rounded-xl border border-rule bg-black/30 px-4 py-3 font-display text-sm text-white placeholder:text-mint/40"
               />
             </label>
@@ -170,105 +168,24 @@ export function Wallet() {
           </form>
         </div>
 
-        {user && user.tickets.length > 0 ? (
+        {!user ? (
           <motion.div
             initial={{ opacity: 0, y: 10 }}
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true }}
-            className="panel mt-4 overflow-hidden rounded-2xl"
+            className="panel mt-4 rounded-2xl px-6 py-6"
           >
-            <p className="micro border-b border-rule px-6 py-4 text-mint">{d.wallet.ticketCards}</p>
-            <div className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
-              {user.tickets.map((ticket) => (
-                <article key={ticket.id} className="rounded-xl border border-foil/25 bg-foil/[0.05] p-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className={`text-[11px] font-bold ${ticket.status === "winner" ? "text-neon-2" : ticket.status === "pending" ? "text-foil" : "text-mint"}`}>
-                      {ticket.status === "winner"
-                        ? d.wallet.ticketWon
-                        : ticket.status === "pending"
-                          ? d.wallet.ticketPending
-                          : ticket.status === "refunded"
-                            ? d.wallet.ticketRefunded
-                            : d.wallet.ticketLost}
-                    </span>
-                    {ticket.status === "winner" ? <span dir="ltr" className="font-display text-sm text-foil">{usd(ticket.prize, locale)}</span> : null}
-                  </div>
-                  <div className="mt-3">
-                    <TicketSerialRow
-                      ticket={{
-                        serial: ticket.serial,
-                        roundId: ticket.roundId,
-                        status: ticket.status,
-                        kind: ticket.kind,
-                        createdAt: ticket.createdAt,
-                        prize: ticket.prize,
-                        walletAddress: ticket.walletAddress,
-                        transactionReference: ticket.transactionReference,
-                      }}
-                    />
-                  </div>
-                </article>
-              ))}
-            </div>
-          </motion.div>
-        ) : null}
-
-        {user && (user.deposits.length > 0 || user.withdrawals.length > 0) ? (
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            className="panel mt-4 overflow-hidden rounded-2xl"
-          >
-            <p className="micro border-b border-rule px-6 py-4 text-mint">{d.wallet.transactions}</p>
-            {[
-              ...user.deposits.map((x) => ({ key: `d${x.id}`, kind: d.wallet.deposit, amount: x.amount, status: x.status, at: x.createdAt, link: null, linkLabel: d.wc.viewTx, sign: "+" })),
-              ...user.withdrawals.map((x) => ({
-                key: `w${x.id}`,
-                kind: d.wallet.withdrawal,
-                amount: x.amount,
-                status: x.status,
-                at: x.createdAt,
-               
-                link: x.txHash ? `https://solscan.io/tx/${x.txHash}` : null,
-                linkLabel: d.wc.viewTx,
-                sign: "−",
-              })),
-              ...(isDemoSession
-                ? (state?.activity ?? [])
-                    .filter((x) => x.user === user.username)
-                    .map((x) => {
-                      const purchase = x.type === "ticket_buy";
-                      return {
-                        key: `demo${x.id}`,
-                        kind: purchase ? d.wallet.demoTicketPurchase : d.wallet.demoPrize,
-                        amount: x.amount,
-                        status: d.wc.demoBadge,
-                        at: x.at,
-                        link: null,
-                        linkLabel: "",
-                        sign: purchase ? "−" : "+",
-                      };
-                    })
-                : []),
-            ]
-              .sort((a, b) => b.at.localeCompare(a.at))
-              .map((r) => (
-                <div key={r.key} className="grid grid-cols-[96px_1fr_auto] items-center gap-4 border-b border-rule/50 px-6 py-3.5 text-[13px] last:border-b-0">
-                  <span className="text-white">{r.kind}</span>
-                  <span className="text-mint">
-                    {statusLabel(r.status)} · <span>{ago(r.at)}</span>
-                    {r.link ? (
-                      <a href={r.link} target="_blank" rel="noopener noreferrer" className="ms-2 text-neon-2 underline-offset-4 hover:underline">
-                        {r.linkLabel}
-                      </a>
-                    ) : null}
-                  </span>
-                  <span dir="ltr" className={`font-display tnum font-bold ${r.sign === "+" ? "text-neon-2" : "text-foil"}`}>
-                    {r.sign}{usd(r.amount, locale)}
-                  </span>
-                </div>
-              ))}
+            <p className="micro text-neon-2">{d.wallet.kicker}</p>
+            <h3 className="mt-2 text-xl font-black text-white">{d.platformNav.account}</h3>
+            <p className="mt-2 max-w-[60ch] text-[13px] leading-7 text-mint">{d.wallet.loginToSee}</p>
+            <button
+              type="button"
+              dir={direction}
+              onClick={openWalletConnect}
+              className="btn-foil focus-ring mt-4 rounded-xl px-6 py-3 text-sm font-bold"
+            >
+              {demoEnabled ? d.wc.demoLogin : d.wc.linkWallet}
+            </button>
           </motion.div>
         ) : null}
 
@@ -282,6 +199,7 @@ function ResponsiblePanel() {
   const { state, account, setToast } = useApp();
   const { d, t, date, href, dir: direction, locale } = useI18n();
   const [limit, setLimit] = useState("");
+  const [excludeDays, setExcludeDays] = useState<number | null>(null);
   const user = state?.user;
   if (!user) return null;
 
@@ -293,7 +211,13 @@ function ResponsiblePanel() {
   };
 
   const exclude = async (days: number) => {
-    if (!window.confirm(d.rg.confirm)) return;
+    setExcludeDays(days);
+  };
+
+  const confirmExclude = async () => {
+    if (excludeDays === null) return;
+    const days = excludeDays;
+    setExcludeDays(null);
     if (await account({ action: "self_exclude", days })) setToast(d.rg.saved);
   };
 
@@ -370,6 +294,19 @@ function ResponsiblePanel() {
           {d.rg.learn} →
         </a>
       </div>
+      {excludeDays !== null ? (
+        <div className="fixed inset-0 z-[130] grid place-items-center bg-black/70 px-4 backdrop-blur-sm lg:col-span-2" role="dialog" aria-modal="true" aria-labelledby="exclude-confirm-title">
+          <div className="panel w-full max-w-md rounded-3xl p-6">
+            <p className="micro text-foil">{d.ui.selfExclusion}</p>
+            <h3 id="exclude-confirm-title" className="mt-2 text-xl font-black text-white">{d.rg.excludeTitle}</h3>
+            <p className="mt-3 text-sm leading-7 text-mint">{d.rg.confirm}</p>
+            <div className="mt-6 flex flex-wrap justify-end gap-3">
+              <button type="button" onClick={() => setExcludeDays(null)} className="focus-ring rounded-xl border border-rule bg-white/[0.03] px-5 py-3 text-sm font-bold text-mint transition hover:text-white">{d.pool.confirmCancel}</button>
+              <button type="button" onClick={() => void confirmExclude()} className="focus-ring rounded-xl border border-foil/30 bg-foil/[0.12] px-5 py-3 text-sm font-bold text-foil transition hover:bg-foil/[0.18]">{d.ui.ok}</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

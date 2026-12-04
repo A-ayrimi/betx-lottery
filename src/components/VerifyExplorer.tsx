@@ -4,11 +4,15 @@ import Link from "next/link";
 import { Logo } from "./Logo";
 import { formatNumber, usd } from "@/lib/format";
 import { payoutVars } from "@/lib/payoutCopy";
+import { LTR_PAYOUT_KEYS } from "@/lib/ltrCopyKeys";
+import { LtrTemplate } from "./LtrText";
 import { useI18n } from "@/i18n/client";
 
 export interface VerifyRow {
   roundId: number;
   winnerName: string;
+  winnerWalletAddress?: string | null;
+  winnerAccount?: string | null;
   winningSerial: string;
   winnerId?: number | null;
   prize: number;
@@ -25,7 +29,7 @@ export interface VerifyRow {
 
 /** Public, crawlable proof-of-fairness index: every draw links to its verifier. */
 export function VerifyExplorer({ rows, dataUnavailable = false }: { rows: VerifyRow[]; dataUnavailable?: boolean }) {
-  const { d, t, locale, date } = useI18n();
+  const { d, locale, date } = useI18n();
   const payout = payoutVars(null, locale);
   return (
     <main className="mx-auto min-h-screen max-w-5xl px-4 py-12 sm:px-6">
@@ -60,7 +64,7 @@ export function VerifyExplorer({ rows, dataUnavailable = false }: { rows: Verify
               {rows.length === 0 ? (
                 <tr>
                   <td colSpan={6} role={dataUnavailable ? "alert" : "status"} className="px-5 py-10 text-center text-sm text-mint">
-                    {dataUnavailable ? d.errors.unavailable : t(d.board.noDraws, payout)}
+                    {dataUnavailable ? d.errors.unavailable : <LtrTemplate template={d.board.noDraws} vars={payout} keys={LTR_PAYOUT_KEYS} />}
                   </td>
                 </tr>
               ) : (
@@ -69,7 +73,12 @@ export function VerifyExplorer({ rows, dataUnavailable = false }: { rows: Verify
                     <td className="px-5 py-4 font-display text-sm font-bold text-foil" dir="ltr">
                       #{formatNumber(w.roundId, locale)}
                     </td>
-                    <td className="px-5 py-4 text-[14px] font-bold text-white">{w.winnerName}</td>
+                    <td className="px-5 py-4 text-[14px] font-bold text-white">
+                      <div>{w.winnerName}</div>
+                      {(w.winnerWalletAddress || w.winnerAccount) ? (
+                        <div dir="ltr" className="mt-0.5 text-[11px] font-medium text-mint/75">{w.winnerWalletAddress ?? w.winnerAccount}</div>
+                      ) : null}
+                    </td>
                     <td className="px-5 py-4 font-display text-[12px] tracking-[0.1em] text-neon-2" dir="ltr">
                       {w.winningSerial}
                     </td>
@@ -96,7 +105,8 @@ export function VerifyExplorer({ rows, dataUnavailable = false }: { rows: Verify
       </div>
 
       <p className="mt-4 text-[12px] leading-6 text-mint/70">
-        {t(d.board.autoDrawNote, payout)} {t(d.board.treasuryNote, payout)}
+        <LtrTemplate template={d.board.autoDrawNote} vars={payout} keys={LTR_PAYOUT_KEYS} />{" "}
+        <LtrTemplate template={d.board.treasuryNote} vars={payout} keys={LTR_PAYOUT_KEYS} />
       </p>
     </main>
   );

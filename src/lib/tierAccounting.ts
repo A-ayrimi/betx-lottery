@@ -1,3 +1,5 @@
+import { decimalNumber, decimalSum, decimalValue, roundDecimal } from "./decimalMoney.ts";
+
 export type TierObligationInput = {
   totalPool: number;
   prize: number;
@@ -17,31 +19,31 @@ export type TierObligationSummary = {
 
 export function roundMoney(value: number): number {
   if (!Number.isFinite(value)) return 0;
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+  return decimalNumber(roundDecimal(value));
 }
 
 export function summarizeTierObligation(input: TierObligationInput): TierObligationSummary {
-  const totalPool = roundMoney(input.totalPool);
-  const prize = roundMoney(input.prize);
-  const treasury = roundMoney(input.treasury);
-  const admin = roundMoney(input.admin);
-  const postedOut = roundMoney(input.postedOut);
-  const pendingOut = roundMoney(input.pendingOut);
-  const grossObligation = roundMoney(prize + treasury + admin);
-  const outflow = roundMoney(postedOut);
-  const reservedOut = roundMoney(pendingOut);
+  const totalPool = roundDecimal(input.totalPool);
+  const prize = roundDecimal(input.prize);
+  const treasury = roundDecimal(input.treasury);
+  const admin = roundDecimal(input.admin);
+  const postedOut = roundDecimal(input.postedOut);
+  const pendingOut = roundDecimal(input.pendingOut);
+  const grossObligation = roundDecimal(decimalSum([prize, treasury, admin]));
+  const outflow = roundDecimal(postedOut);
+  const reservedOut = roundDecimal(pendingOut);
 
   return {
-    grossObligation,
-    outflow,
-    reservedOut,
-    netObligation: roundMoney(grossObligation - outflow),
-    balanced: Math.abs(totalPool - grossObligation) < 0.005,
+    grossObligation: decimalNumber(grossObligation),
+    outflow: decimalNumber(outflow),
+    reservedOut: decimalNumber(reservedOut),
+    netObligation: decimalNumber(roundDecimal(grossObligation.minus(outflow))),
+    balanced: totalPool.eq(grossObligation),
   };
 }
 
 export function totalNetObligation(summaries: readonly TierObligationSummary[]): number {
-  return roundMoney(summaries.reduce((sum, item) => sum + item.netObligation, 0));
+  return decimalNumber(roundDecimal(decimalSum(summaries.map((item) => item.netObligation))));
 }
 
 export function assessTreasuryCoverage(input: {
@@ -54,12 +56,12 @@ export function assessTreasuryCoverage(input: {
   delta: number | null;
   covered: boolean | null;
 } {
-  const expectedLiabilities = roundMoney(
-    input.userBalances + input.unmatchedDeposits + input.netObligations,
+  const expectedLiabilities = decimalNumber(
+    roundDecimal(decimalSum([input.userBalances, input.unmatchedDeposits, input.netObligations])),
   );
   if (input.onchainUsdc === null || !Number.isFinite(input.onchainUsdc)) {
     return { expectedLiabilities, delta: null, covered: null };
   }
-  const delta = roundMoney(input.onchainUsdc - expectedLiabilities);
+  const delta = decimalNumber(roundDecimal(decimalValue(input.onchainUsdc).minus(expectedLiabilities)));
   return { expectedLiabilities, delta, covered: delta >= 0 };
 }

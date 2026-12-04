@@ -1,8 +1,10 @@
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRole } from "@/lib/admin";
 import { handleError } from "@/lib/api";
 import { assertLegacyPermission } from "@/lib/phase2Policy";
-import { setTierStatus, updateTier, type TierInput } from "@/lib/tierAdmin";
+import { setTierStatus, updateTier } from "@/lib/tierAdmin";
+import { parseJson, adminTierPatchSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -22,8 +24,9 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
   const id = parseId((await ctx.params).id);
   if (id === null) return NextResponse.json({ ok: false, error: "invalid id" }, { status: 400 });
   try {
-    const body = await req.json().catch(() => ({}));
-    const tier = await updateTier(id, body as Partial<TierInput>, auth.actor);
+    assertLiveDbMutationsAllowed();
+    const body = parseJson(adminTierPatchSchema, await req.json().catch(() => ({})));
+    const tier = await updateTier(id, body, auth.actor);
     return NextResponse.json({ ok: true, tier });
   } catch (error) {
     return handleError(error);
@@ -39,6 +42,7 @@ export async function DELETE(req: NextRequest, ctx: Ctx) {
   const id = parseId((await ctx.params).id);
   if (id === null) return NextResponse.json({ ok: false, error: "invalid id" }, { status: 400 });
   try {
+    assertLiveDbMutationsAllowed();
     const tier = await setTierStatus(id, "ARCHIVED", auth.actor);
     return NextResponse.json({ ok: true, tier });
   } catch (error) {

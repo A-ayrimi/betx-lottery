@@ -1,4 +1,4 @@
-import { roundMoney } from "./tierAccounting.ts";
+import { decimalNumber, decimalSum, decimalValue, roundDecimal } from "./decimalMoney.ts";
 
 export type TierAllocationInput = {
   priceUsd: number;
@@ -17,26 +17,37 @@ export type TierAmounts = {
 };
 
 export function deriveTierAmounts(input: TierAllocationInput): TierAmounts {
-  const priceUsd = Number(input.priceUsd);
-  const capacity = Number(input.capacity);
-  const prizePercentage = Number(input.prizePercentage);
-  const treasuryPercentage = Number(input.treasuryPercentage);
-  const adminPercentage = Number(input.adminPercentage);
-
-  if (![priceUsd, capacity, prizePercentage, treasuryPercentage, adminPercentage].every(Number.isFinite)) {
+  const rawValues = [
+    input.priceUsd,
+    input.capacity,
+    input.prizePercentage,
+    input.treasuryPercentage,
+    input.adminPercentage,
+  ];
+  if (!rawValues.every((value) => Number.isFinite(Number(value)))) {
     throw new Error("Tier allocation contains non-numeric values");
   }
-  if (priceUsd <= 0 || capacity <= 0) throw new Error("Tier price and capacity must be positive");
-  if (roundMoney(prizePercentage + treasuryPercentage + adminPercentage) !== 100) {
+  const values = rawValues.map((value) => decimalValue(value));
+  const [priceUsd, capacity, prizePercentage, treasuryPercentage, adminPercentage] = values;
+
+  if (priceUsd.lte(0) || capacity.lte(0)) throw new Error("Tier price and capacity must be positive");
+  if (!roundDecimal(decimalSum([prizePercentage, treasuryPercentage, adminPercentage])).eq(100)) {
     throw new Error("Tier allocations must sum to 100%");
   }
 
-  const totalPool = roundMoney(priceUsd * capacity);
-  const prize = roundMoney((totalPool * prizePercentage) / 100);
-  const treasury = roundMoney((totalPool * treasuryPercentage) / 100);
-  const admin = roundMoney(totalPool - prize - treasury);
+  const totalPool = roundDecimal(priceUsd.mul(capacity));
+  const prize = roundDecimal(totalPool.mul(prizePercentage).div(100));
+  const treasury = roundDecimal(totalPool.mul(treasuryPercentage).div(100));
+  const admin = roundDecimal(totalPool.minus(prize).minus(treasury));
+  const fee = roundDecimal(decimalSum([treasury, admin]));
 
-  return { totalPool, prize, treasury, admin, fee: roundMoney(treasury + admin) };
+  return {
+    totalPool: decimalNumber(totalPool),
+    prize: decimalNumber(prize),
+    treasury: decimalNumber(treasury),
+    admin: decimalNumber(admin),
+    fee: decimalNumber(fee),
+  };
 }
 
 export const WINNERS_PER_POOL = 1;
@@ -59,12 +70,12 @@ export function winnerAmountsForTier(input: {
   const fromRules = input.rules?.winnerAmountsUsd;
   if (Array.isArray(fromRules) && fromRules.length >= 1) {
     const winnerAmount = Number(fromRules[0]);
-    if (Number.isFinite(winnerAmount) && winnerAmount >= 0) return [roundMoney(winnerAmount)];
+    if (Number.isFinite(winnerAmount) && winnerAmount >= 0) return [decimalNumber(roundDecimal(winnerAmount))];
   }
   const mapped = WINNER_AMOUNTS_BY_CODE[input.code];
   if (mapped) return [mapped[0]];
   const prize = Number(input.prize ?? 0);
-  return [Number.isFinite(prize) && prize > 0 ? roundMoney(prize) : 0];
+  return [Number.isFinite(prize) && prize > 0 ? decimalNumber(roundDecimal(prize)) : 0];
 }
 
 export function tierLockKey(tierId: number): number {

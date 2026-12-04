@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Logo } from "./Logo";
 import { useApp } from "./AppProvider";
 import { LanguageSwitcher } from "./LanguageSwitcher";
@@ -25,25 +27,15 @@ export function Header() {
     isDemoSession,
     isPreview,
   } = useApp();
+  const router = useRouter();
   const { address: connectedAddress, disconnect } = useWallet();
   const { d, href, dir } = useI18n();
   const [busy, setBusy] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [form, setForm] = useState({ username: "", telegram: "", referral: "", accept: false });
   const [walletBalance, setWalletBalance] = useState<{
     address: string;
     balances: { usdc: number; sol: number } | null;
   } | null>(null);
-
-  const NAV = [
-    { href: "#pool", label: d.nav.pool },
-    { href: "#transparency", label: d.nav.transparency },
-    { href: "#wheel", label: d.nav.wheel },
-    { href: "#wallet", label: d.nav.wallet },
-    { href: "#invite", label: d.nav.invite },
-    { href: "#faq", label: d.nav.faq },
-    { href: href("/install"), label: d.pwa.pwaMenu },
-  ];
 
   const user = state?.user ?? null;
   const walletAddress = connectedAddress;
@@ -90,15 +82,6 @@ export function Header() {
     };
   }, [isDemoSession, walletAddress]);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const close = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
-    };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [menuOpen]);
-
   const handleLogout = async () => {
     const wasDemo = isDemoSession;
     await logout();
@@ -120,35 +103,17 @@ export function Header() {
 
   return (
     <>
-      <header className="relative border-b border-rule/70 bg-[#060a09]/82 backdrop-blur-xl">
+      <header className="relative border-b border-white/10 bg-[#070c16]/90 backdrop-blur-xl">
         <div className="mx-auto flex h-[72px] max-w-[1240px] items-center justify-between gap-3 px-4 sm:px-6">
-          <a href="#top" className="focus-ring flex min-w-0 shrink items-center gap-2 rounded-lg" dir="ltr">
+          <Link href={href("/")} className="focus-ring flex min-w-0 shrink items-center gap-2 rounded-lg" dir="ltr">
             <Logo />
             {testnet ? <span className="micro rounded bg-foil/15 px-1.5 py-0.5 text-foil">{d.wc.testnet}</span> : null}
-          </a>
-
-          <nav className="hidden items-center gap-6 xl:flex">
-            {NAV.map((n) => (
-              <a key={n.href} href={n.href} className="focus-ring rounded text-[13px] font-medium text-mint transition-colors hover:text-white">
-                {n.label}
-              </a>
-            ))}
-          </nav>
+          </Link>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
-            <button
-              type="button"
-              onClick={() => setMenuOpen((open) => !open)}
-              aria-label={menuOpen ? d.ui.closeMenu : d.ui.openMenu}
-              aria-controls="mobile-nav"
-              aria-expanded={menuOpen}
-              className="focus-ring rounded-full border border-rule p-2 text-mint transition-colors hover:border-mint/50 hover:text-white xl:hidden"
-            >
-              <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-                {menuOpen ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
-              </svg>
-            </button>
-            <LanguageSwitcher />
+            <span className="lg:hidden">
+              <LanguageSwitcher />
+            </span>
 
             <div className="hidden items-center gap-2 rounded-full border border-rule px-3 py-2 lg:flex">
               <span className={`h-2 w-2 rounded-full ${vaultStatusOnline ? "live-dot bg-neon-2" : "bg-foil"}`} />
@@ -183,7 +148,7 @@ export function Header() {
                     sol={walletBalances?.sol ?? null}
                     balanceLabel={d.wc.walletBalance}
                     demo={isDemoSession}
-                    onClick={() => (window.location.hash = "wallet")}
+                    onClick={() => router.push(href("/wallet"))}
                   />
                 ) : (
                   <button type="button" dir={dir} onClick={openModal} className="btn-neon focus-ring rounded-full px-4 py-2 text-xs font-bold">
@@ -233,27 +198,6 @@ export function Header() {
             )}
           </div>
         </div>
-
-        <nav
-          id="mobile-nav"
-          dir={dir}
-          hidden={!menuOpen}
-          aria-label={d.ui.navigation}
-          className="border-t border-rule bg-[#060a09]/97 px-4 py-3 backdrop-blur-xl sm:px-6 xl:hidden"
-        >
-          <div className="mx-auto grid max-w-[1240px] gap-1">
-            {NAV.map((n) => (
-              <a
-                key={n.href}
-                href={n.href}
-                onClick={() => setMenuOpen(false)}
-                className="focus-ring rounded-xl px-3 py-3 text-sm font-medium text-mint transition-colors hover:bg-white/[0.04] hover:text-white"
-              >
-                {n.label}
-              </a>
-            ))}
-          </div>
-        </nav>
       </header>
 
       <AnimatePresence>

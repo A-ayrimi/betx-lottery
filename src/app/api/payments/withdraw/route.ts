@@ -2,14 +2,17 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { limitByIp, rateLimit } from "@/lib/ratelimit";
 import { getSessionUser, requestWithdrawal, UserError } from "@/lib/store";
 import { handleError, unauthorized } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { config, publicConfig } from "@/lib/config";
 import { sendMessage } from "@/lib/telegram";
 import { assessSensitiveAction } from "@/lib/phase2Policy";
+import { parseJson, withdrawRequestSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
   try {
+    assertLiveDbMutationsAllowed();
     const me = await getSessionUser();
     if (!me) return unauthorized();
     if (config.maintenanceMode) {
@@ -21,8 +24,8 @@ export async function POST(req: NextRequest) {
     await rateLimit("withdraw", me.id, 5);
     const compliance = assessSensitiveAction(me, req.headers);
     if (!compliance.allowed) throw new UserError("region", 403, { country: compliance.reasons.join(",") });
-    const body = await req.json().catch(() => ({}));
-    const w = await requestWithdrawal(me.id, Number(body.amount), String(body.address ?? "").trim());
+    const body = parseJson(withdrawRequestSchema, await req.json().catch(() => ({})));
+    const w = await requestWithdrawal(me.id, body.amount, body.address);
 
     // optional: ping the operator's Telegram chat
     const adminChat = process.env.TELEGRAM_ADMIN_CHAT_ID;

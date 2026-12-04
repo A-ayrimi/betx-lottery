@@ -117,7 +117,7 @@ export function InstallBanner() {
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: 16 }}
           transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
-          className="fixed inset-x-3 bottom-3 z-[86] mx-auto w-auto max-w-md rounded-2xl border border-neon/25 bg-[#0b1512]/97 p-4 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur sm:start-4 sm:mx-0"
+          className="fixed inset-x-3 bottom-[calc(13rem+env(safe-area-inset-bottom))] z-[86] mx-auto max-h-[calc(100dvh-13.75rem-env(safe-area-inset-bottom))] w-auto max-w-md overflow-y-auto rounded-2xl border border-neon/25 bg-[#0b1512]/97 p-4 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.9)] backdrop-blur sm:start-4 sm:mx-0 lg:bottom-3 lg:max-h-[calc(100dvh-1.5rem)]"
           role="dialog"
           aria-live="polite"
           aria-label={d.pwa.pwaTitle}

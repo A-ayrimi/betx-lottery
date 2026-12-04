@@ -1,31 +1,17 @@
 import { intlTags, isLocale, type Locale } from "@/i18n/config";
 
-const LOCALIZED_DIGITS: Partial<Record<Locale, string[]>> = {
-  fa: ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"],
-  ar: ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"],
+export const LTR_ISOLATE: React.CSSProperties = {
+  direction: "ltr",
+  unicodeBidi: "isolate",
 };
-
-function localize(value: string, locale: Locale) {
-  const digits = LOCALIZED_DIGITS[locale];
-  if (!digits) return value;
-  const localized = value.replace(/[0-9]/g, (digit) => digits[Number(digit)]);
-  if (locale === "fa") return localized.replace(/,/g, "٬").replace(/\./g, "٫").replace(/%/g, "٪");
-  if (locale === "ar") return localized.replace(/,/g, "٬").replace(/\./g, "٫").replace(/%/g, "٪");
-  return localized;
-}
 
 export function formatNumber(
   value: number | string,
-  locale: Locale,
+  _locale: Locale,
   options?: Intl.NumberFormatOptions,
 ) {
-  const safeLocale: Locale = isLocale(locale) ? locale : "en";
   const resolved: Intl.NumberFormatOptions = options ?? {};
-  const formatted =
-    safeLocale === "fa" || safeLocale === "ar"
-      ? new Intl.NumberFormat("en-US", resolved).format(Number(value))
-      : new Intl.NumberFormat(intlTags[safeLocale], resolved).format(Number(value));
-  return localize(formatted, safeLocale);
+  return new Intl.NumberFormat("en-US", resolved).format(Number(value));
 }
 
 export const formatPadded = (value: number, locale: Locale, width = 2) =>
@@ -34,21 +20,52 @@ export const formatPadded = (value: number, locale: Locale, width = 2) =>
 export const formatPercent = (ratio: number, locale: Locale, options?: Intl.NumberFormatOptions) =>
   formatNumber(ratio, locale, { style: "percent", maximumFractionDigits: 0, ...options });
 
-/** Base amount formatting always uses Latin digits; usd() localizes display. */
-export const money = (n: number | string, _locale?: Locale) =>
-  Number(n).toLocaleString("en-US", {
+export const money = (n: number | string, _locale?: Locale) => {
+  const value = Number(n);
+  if (!Number.isFinite(value)) return "0.00";
+  const abs = Math.abs(value).toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+  return Object.is(value, -0) || value < 0 ? `-${abs}` : abs;
+};
 
-export function usd(n: number | string, locale: Locale) {
-  const amount = locale === "fa"
-    ? formatNumber(n, "fa", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-    : money(n, locale);
-  return locale === "fa" ? `${amount} دلار` : `$${amount}`;
+export function usd(n: number | string, _locale: Locale) {
+  const value = Number(n);
+  if (!Number.isFinite(value)) return "$0.00";
+  const abs = Math.abs(value).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return Object.is(value, -0) || value < 0 ? `-$${abs}` : `$${abs}`;
+}
+
+export function signedUsd(n: number | string, locale: Locale) {
+  const value = Number(n);
+  return `${value >= 0 && !Object.is(value, -0) ? "+" : ""}${usd(value, locale)}`;
+}
+
+export function formatLtrDate(iso: string | null | undefined) {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "UTC",
+  }).format(date);
 }
 
 export const formatCurrency = (n: number | string, locale: Locale) => usd(n, locale);
+
+export const USD_LTR_PROPS = {
+  dir: "ltr" as const,
+  style: LTR_ISOLATE,
+};
 
 const DURATION_UNITS: Record<Locale, { day: string; hour: string; minute: string }> = {
   en: { day: "d", hour: "h", minute: "m" },

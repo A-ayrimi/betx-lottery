@@ -3,25 +3,37 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { useApp } from "./AppProvider";
-import { formatCurrency, formatPadded } from "@/lib/format";
+import { formatCurrency, money } from "@/lib/format";
 import { useI18n } from "@/i18n/client";
-import { WHEEL_SECTORS } from "@/lib/wheel";
+import { WHEEL_SECTORS, WHEEL_TOTAL_WEIGHT, wheelProbabilitiesByPrize } from "@/lib/wheel";
+import type { WheelFairnessReceipt, WheelSpinCommitment } from "@/lib/wheelFairness";
 import { burstFrom } from "@/lib/dollarFx";
+import { walletReferralUrl } from "@/lib/wheelSpinRules";
+import { createWheelSpinIdempotencyKey } from "@/lib/wheelFinance";
+import { resolveWheelResultPresentation, type WheelResultPresentation } from "@/lib/wheelPresentation";
+import { config } from "@/lib/config";
 
 const GUEST_SPIN_KEY = "betx_guest_wheel_at";
 const SPIN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
+type PendingStage = "commitment" | "spin" | null;
+type ServerVerification = "checking" | "verified" | "failed" | "unavailable" | null;
+
 export function Wheel() {
-  const { state, spin, setToast, refresh, loading, dataUnavailable, isPreview } = useApp();
+  const { state, spin, commitWheelSpin, setToast, refresh, loading, dataUnavailable, isPreview, isDemoSession } = useApp();
   const { d, t, n, locale } = useI18n();
   const [rotation, setRotation] = useState(0);
   const [spinning, setSpinning] = useState(false);
-  const [prize, setPrize] = useState<number | null>(null);
+  const [spinResult, setSpinResult] = useState<WheelResultPresentation | null>(null);
+  const [pendingStage, setPendingStage] = useState<PendingStage>(null);
+  const [fairness, setFairness] = useState<WheelFairnessReceipt | null>(null);
+  const [serverVerification, setServerVerification] = useState<ServerVerification>(null);
   const [confetti, setConfetti] = useState<number[]>([]);
   const [guestCanSpin, setGuestCanSpin] = useState(true);
-  const [now, setNow] = useState(0);
+  const [copied, setCopied] = useState(false);
   const timers = useRef<number[]>([]);
   const wheelRef = useRef<HTMLDivElement>(null);
+  const spinKeyRef = useRef<string | null>(null);
 
   const user = state?.user;
   const maintenance = !isPreview && Boolean(
@@ -36,6 +48,35 @@ export function Wheel() {
   }, []);
 
   useEffect(() => {
+    if (!fairness) return;
+    let cancelled = false;
+    void fetch("/api/wheel/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        commitment: fairness.commitment,
+        digest: fairness.digest,
+        serverSeed: fairness.serverSeed,
+        clientSeed: fairness.clientSeed,
+        nonce: fairness.nonce,
+        profitCents: fairness.profitCents,
+        index: fairness.index,
+        prizeCents: fairness.prizeCents,
+      }),
+    })
+      .then((res) => res.json())
+      .then((json) => {
+      if (!cancelled) setServerVerification(json.ok && json.valid ? "verified" : "failed");
+      })
+      .catch(() => {
+      if (!cancelled) setServerVerification("unavailable");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fairness]);
+
+  useEffect(() => {
     if (isPreview) {
       const id = window.setTimeout(() => setGuestCanSpin(true), 0);
       return () => window.clearTimeout(id);
@@ -47,34 +88,37 @@ export function Wheel() {
     return () => window.clearTimeout(timer);
   }, [isPreview]);
 
-  const target = user?.nextSpinAt ? new Date(user.nextSpinAt).getTime() : 0;
+  const walletUser = Boolean(user?.walletAddress);
+  const welcomeSpinUsed = Boolean(user?.welcomeSpinUsed);
+  const referralSpinUnlocks = Math.max(0, user?.referralSpinUnlocks ?? user?.bonusSpins ?? 0);
+  const remainingSpins = walletUser
+    ? (welcomeSpinUsed ? 0 : 1) + referralSpinUnlocks
+    : 0;
+  const canSpin = isPreview || (user ? (walletUser ? remainingSpins > 0 : guestCanSpin) : guestCanSpin);
+  const locked = Boolean(user && walletUser && !isPreview && remainingSpins <= 0);
 
-  useEffect(() => {
-    if (!target) return;
-    const tick = () => setNow(Date.now());
-    const first = window.setTimeout(tick, 0);
-    const id = window.setInterval(tick, 1000);
-    return () => {
-      window.clearTimeout(first);
-      window.clearInterval(id);
-    };
-  }, [target]);
+  const referralUrl = useMemo(() => {
+    const code = user?.referralCode?.trim();
+    if (!code) return "";
+    const origin = typeof window === "undefined" ? "" : window.location.origin;
+    const canonicalOrigin = typeof window === "undefined" ? "" : process.env.NODE_ENV === "production" ? (config.appUrl || "") : "";
+    return walletReferralUrl(code, origin, state?.config?.botUsername ?? null, canonicalOrigin);
+  }, [state?.config?.botUsername, user?.referralCode]);
 
-  const left = (() => {
-    if (!target || !now) return "";
-    const ms = Math.max(0, target - now);
-    const h = Math.floor(ms / 3600000);
-    const m = Math.floor((ms % 3600000) / 60000);
-    const s2 = Math.floor((ms % 60000) / 1000);
-    return [h, m, s2].map((x) => formatPadded(x, locale)).join(":");
-  })();
-
-  const freeSpinReady = !target || (now > 0 && now >= target);
-  const canSpin = isPreview || (user
-    ? Boolean(user.canSpin || user.bonusSpins > 0 || freeSpinReady)
-    : guestCanSpin);
+  const copyReferralUrl = async () => {
+    if (!referralUrl) return;
+    try {
+      await navigator.clipboard.writeText(referralUrl);
+      setCopied(true);
+      const timer = window.setTimeout(() => setCopied(false), 1800);
+      timers.current.push(timer);
+    } catch {
+      setToast(referralUrl);
+    }
+  };
 
   const sectors = WHEEL_SECTORS;
+  const probabilities = wheelProbabilitiesByPrize();
   const prizeCards = (() => {
     const labels = [
       d.wheel.tierBase,
@@ -114,12 +158,19 @@ export function Wheel() {
 
     if (isPreview) {
       setSpinning(true);
-      setPrize(null);
+      setSpinResult(null);
+      setFairness(null);
+      setServerVerification(null);
+      setPendingStage(null);
       const idx = Math.floor(Math.random() * sectors.length);
       setRotation(calcNextRotation(idx));
       const timer = window.setTimeout(() => {
         setSpinning(false);
-        setToast(`${d.wheel.guestPractice} · ${formatCurrency(sectors[idx]?.value ?? 0, locale)}`.trim());
+        setToast(
+          t(d.wheel.guestPractice, {
+            amount: formatCurrency(sectors[idx]?.value ?? 0, locale),
+          }),
+        );
         setConfetti(Array.from({ length: 18 }, (_, k) => k));
         const clear = window.setTimeout(() => setConfetti([]), 2600);
         timers.current.push(clear);
@@ -137,62 +188,128 @@ export function Wheel() {
       const last = Number(localStorage.getItem(GUEST_SPIN_KEY) || 0);
       if (last && Date.now() - last < SPIN_COOLDOWN_MS) {
         setGuestCanSpin(false);
-        setToast(d.wheel.nextTomorrow);
+        setToast(d.wheel.spinUnavailable);
         return;
       }
       localStorage.setItem(GUEST_SPIN_KEY, String(Date.now()));
       setGuestCanSpin(false);
       setSpinning(true);
-      setPrize(null);
+      setSpinResult(null);
+      setFairness(null);
+      setServerVerification(null);
+      setPendingStage(null);
 
       const idx = Math.floor(Math.random() * sectors.length);
       setRotation(calcNextRotation(idx));
 
       const timer = window.setTimeout(() => {
         setSpinning(false);
-        setToast(d.wheel.guestPractice);
+        setToast(
+          t(d.wheel.guestPractice, {
+            amount: formatCurrency(sectors[idx]?.value ?? 0, locale),
+          }),
+        );
       }, 4300);
       timers.current.push(timer);
       return;
     }
 
     if (!canSpin) {
-      setToast(d.wheel.nextTomorrow);
+      setToast(walletUser ? d.errors.spinLocked : d.wheel.spinUnavailable);
       return;
     }
 
     setSpinning(true);
-    setPrize(null);
+    setSpinResult(null);
+    setPendingStage(isDemoSession ? null : "commitment");
+    setFairness(null);
+    setServerVerification(null);
 
-    const res = await spin();
-    if (!res.ok || res.index === undefined) {
+    let commitment: WheelSpinCommitment | null = null;
+    if (!isDemoSession) {
+      commitment = await commitWheelSpin();
+      if (!commitment) {
+        setPendingStage(null);
+        setSpinning(false);
+        return;
+      }
+    }
+    if (!isDemoSession) setPendingStage("spin");
+    const clientSeed = globalThis.crypto?.randomUUID?.() ?? createWheelSpinIdempotencyKey();
+    if (!spinKeyRef.current) spinKeyRef.current = createWheelSpinIdempotencyKey();
+    const res = await spin(
+      spinKeyRef.current,
+      commitment
+        ? { commitmentId: commitment.commitmentId, clientSeed }
+        : { commitmentId: 0, clientSeed },
+    );
+    if (!res.ok) {
+      setPendingStage(null);
       setSpinning(false);
       return;
     }
+    if (
+      res.index === undefined ||
+      !Number.isSafeInteger(res.index) ||
+      res.index < 0 ||
+      res.index >= sectors.length
+    ) {
+      setPendingStage(null);
+      setSpinning(false);
+      setToast(d.toast.spinFail);
+      return;
+    }
+    if (res.prize === undefined || res.loyaltySpins === undefined) {
+      setPendingStage(null);
+      setSpinning(false);
+      setToast(d.toast.spinFail);
+      return;
+    }
+    const resultPresentation = resolveWheelResultPresentation({
+      cashAmount: res.prize,
+      bonusSpins: res.loyaltySpins,
+      adjustedForProfit: Boolean(res.fairness?.adjustedForProfit),
+    });
+    if (!resultPresentation) {
+      setPendingStage(null);
+      setSpinning(false);
+      setToast(d.toast.spinFail);
+      return;
+    }
+    spinKeyRef.current = null;
+    setPendingStage(null);
+    void refresh();
+    setFairness(res.fairness ?? null);
+    setServerVerification(res.fairness ? "checking" : null);
 
     setRotation(calcNextRotation(res.index));
 
     const t1 = window.setTimeout(() => {
       setSpinning(false);
-      const won = res.prize ?? 0;
-      setPrize(won);
+      setSpinResult(resultPresentation);
+      const won = resultPresentation.cashAmount;
       if (won > 0) {
         burstFrom(wheelRef.current, {
           count: won >= 1 ? 24 : 12,
           power: won >= 1 ? 1.3 : 0.85,
         });
+        setConfetti(Array.from({ length: 26 }, (_, k) => k));
+        const t2 = window.setTimeout(() => setConfetti([]), 2600);
+        timers.current.push(t2);
       }
-      setConfetti(Array.from({ length: 26 }, (_, k) => k));
       void refresh();
-
-      const t2 = window.setTimeout(() => setConfetti([]), 2600);
-      timers.current.push(t2);
     }, 4300);
 
     timers.current.push(t1);
   };
 
   const isDisabled = spinning || (!isPreview && (loading || dataUnavailable || maintenance));
+  const pendingMessage =
+    pendingStage === "commitment"
+      ? d.wheel.pendingCommitment
+      : pendingStage === "spin"
+        ? d.wheel.pendingResult
+        : null;
 
   return (
     <section id="wheel" className="relative overflow-hidden py-20 lg:py-28">
@@ -229,8 +346,9 @@ export function Wheel() {
             type="button"
             onClick={() => void doSpin()}
             disabled={isDisabled}
-            aria-label={d.wheel.spinBtn}
+            aria-label={pendingMessage ?? d.wheel.spinBtn}
             aria-disabled={!canSpin}
+            aria-busy={Boolean(pendingMessage || spinning)}
             className={`wheel-shadow focus-ring relative aspect-square w-full rounded-full border-0 bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-70 ${
               !canSpin ? "cursor-not-allowed opacity-70" : ""
             }`}
@@ -253,6 +371,7 @@ export function Wheel() {
                 const r = 96;
                 const cx = 100;
                 const cy = 100;
+                const labelR = 61;
                 const svgNumber = (value: number) => Number(value.toFixed(3));
                 const p = (deg: number) => [
                   svgNumber(cx + r * Math.sin((deg * Math.PI) / 180)),
@@ -260,8 +379,12 @@ export function Wheel() {
                 ];
                 const [x0, y0] = p(s.a0);
                 const [x1, y1] = p(s.a1);
+                const lx = svgNumber(cx + labelR * Math.sin((s.mid * Math.PI) / 180));
+                const ly = svgNumber(cy - labelR * Math.cos((s.mid * Math.PI) / 180));
+                const uprightRotation = svgNumber(-(rotation % 360));
                 const big = s.a1 - s.a0 > 180 ? 1 : 0;
                 const gold = s.value >= 1;
+                const ink = gold ? "#12100A" : "#F2FBF7";
                 return (
                   <g key={i}>
                     <path
@@ -272,18 +395,23 @@ export function Wheel() {
                       stroke="#0b1512"
                       strokeWidth="1"
                     />
-                    <g transform={`rotate(${s.mid} ${cx} ${cy})`}>
+                    <g transform={`rotate(${uprightRotation} ${lx} ${ly})`}>
                       <text
-                        x={cx}
-                        y={cy - 66}
+                        x={lx}
+                        y={locale === "fa" ? ly - 4 : ly}
                         textAnchor="middle"
+                        dominantBaseline="middle"
                         direction="ltr"
-                        fontSize="12"
+                        unicodeBidi="embed"
+                        fontSize={locale === "fa" ? 11 : 11.5}
+                        letterSpacing="-0.02em"
                         fontWeight="700"
-                        fill={gold ? "#12100A" : "#8FA8A0"}
-                        fontFamily="var(--font-display)"
+                        fill={ink}
+                        fontFamily="var(--font-display), ui-monospace, monospace"
                       >
-                        {formatCurrency(s.value, locale)}
+                        <tspan direction="ltr" style={{ unicodeBidi: "isolate" }}>
+                          ${money(s.value)}
+                        </tspan>
                       </text>
                     </g>
                   </g>
@@ -322,7 +450,9 @@ export function Wheel() {
             type="button"
             onClick={() => void doSpin()}
             disabled={isDisabled}
+            aria-label={pendingMessage ?? d.wheel.spin}
             aria-disabled={!canSpin}
+            aria-busy={Boolean(pendingMessage || spinning)}
             className={`btn-foil focus-ring absolute left-1/2 top-1/2 z-10 h-[104px] w-[104px] -translate-x-1/2 -translate-y-1/2 rounded-full text-base font-black disabled:opacity-70 ${
               !canSpin ? "cursor-not-allowed opacity-70" : ""
             }`}
@@ -344,7 +474,7 @@ export function Wheel() {
           <p className="mt-5 max-w-[56ch] text-[16px] leading-9 text-mint">
             {d.wheel.body}
           </p>
-          {!user ? (
+          {isPreview || isDemoSession || !user ? (
             <p className="mt-3 rounded-xl border border-foil/25 bg-foil/[0.06] px-4 py-3 text-[12px] leading-6 text-foil">
               {d.wheel.guestNote}
             </p>
@@ -364,10 +494,31 @@ export function Wheel() {
             ))}
           </div>
 
+          <div className="mt-6 rounded-2xl border border-neon-2/30 bg-neon-2/[0.05] px-4 py-4">
+            <p className="micro text-neon-2">{d.wheel.oddsKicker}</p>
+            <h3 className="mt-2 text-lg font-bold text-white">{d.wheel.oddsTitle}</h3>
+            <p className="mt-2 text-[12px] leading-7 text-mint">{d.wheel.oddsBody}</p>
+            <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+              {probabilities.map((p) => (
+                <li
+                  key={p.valueCents}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-rule bg-black/20 px-3 py-2 text-[12px] text-mint"
+                >
+                  <span dir="ltr" className="font-display font-bold text-foil">
+                    {formatCurrency(p.value, locale)}
+                  </span>
+                  <span dir="ltr" className="tnum text-white">
+                    {p.weight}/{WHEEL_TOTAL_WEIGHT} · {p.percent.toFixed(2)}%
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-[10px] leading-6 text-mint/80">{d.wheel.oddsNote}</p>
+          </div>
+
           <div className="mt-6 rounded-2xl border border-foil/25 bg-foil/[0.05] px-4 py-3">
             <p className="micro text-foil">{d.phase2.wheel.consolationKicker}</p>
             <p className="mt-2 text-[12px] leading-7 text-mint">{d.phase2.wheel.consolationBody}</p>
-            <p className="mt-1 text-[10px] font-bold text-neon-2">{d.phase2.wheel.loyalty}</p>
           </div>
 
           <div className="mt-8 flex flex-wrap items-center gap-4">
@@ -376,15 +527,13 @@ export function Wheel() {
               onClick={() => void doSpin()}
               disabled={isDisabled}
               aria-disabled={!canSpin}
+              aria-busy={Boolean(pendingMessage || spinning)}
               className={`btn-neon focus-ring rounded-2xl px-8 py-4 text-base font-bold disabled:opacity-55 ${
                 !canSpin ? "cursor-not-allowed opacity-55" : ""
               }`}
             >
-              {spinning
-                ? d.wheel.spinning
-                : canSpin
-                  ? d.wheel.spinBtn
-                  : d.wheel.nextTomorrow}
+              {pendingMessage ??
+                (spinning ? d.wheel.spinning : canSpin ? d.wheel.spinBtn : d.wheel.spinUnavailable)}
             </button>
             {user ? (
               <p className="text-sm text-mint">
@@ -392,9 +541,9 @@ export function Wheel() {
                 <span dir="ltr" className="font-display tnum text-white">
                   {formatCurrency(user.balance, locale)}
                 </span>
-                {user.bonusSpins > 0 ? (
+                {referralSpinUnlocks > 0 ? (
                   <span className="ms-2 rounded-full border border-foil/40 bg-foil/10 px-2.5 py-1 text-[11px] text-foil">
-                    {t(d.wheel.bonus, { n: n(user.bonusSpins) })}
+                    {t(d.wheel.bonus, { n: n(referralSpinUnlocks) })}
                   </span>
                 ) : null}
               </p>
@@ -402,11 +551,46 @@ export function Wheel() {
               <p className="text-sm text-mint">{d.wheel.loginHint}</p>
             )}
           </div>
-
-          {user && !canSpin && left ? (
-            <p className="mt-4 text-sm text-mint">
-              {t(d.wheel.nextIn, { time: left })}
+          {pendingMessage ? (
+            <p role="status" aria-live="polite" className="mt-3 text-sm leading-7 text-foil">
+              {pendingMessage}
             </p>
+          ) : null}
+
+          {locked ? (
+            <div className="mt-5 rounded-2xl border border-foil/30 bg-foil/[0.06] px-5 py-4">
+              <p className="font-bold text-foil">{d.wheel.lockedTitle}</p>
+              <p className="mt-2 text-[13px] leading-7 text-mint">{d.wheel.lockedBody}</p>
+              <div className="mt-4 flex flex-wrap gap-2 text-[12px] text-mint">
+                <span className="rounded-full border border-rule px-2.5 py-1">
+                  {d.wheel.statusWelcomeUsed}
+                </span>
+                <span className="rounded-full border border-rule px-2.5 py-1">
+                  {referralSpinUnlocks > 0
+                    ? t(d.wheel.statusReferralReady, { n: n(referralSpinUnlocks) })
+                    : d.wheel.statusWaitingPurchase}
+                </span>
+              </div>
+              {referralUrl ? (
+                <div className="mt-4 flex flex-wrap items-center gap-2">
+                  <p className="micro text-neon-2">{d.wheel.referralLink}</p>
+                  <input
+                    readOnly
+                    dir="ltr"
+                    aria-label={d.wheel.referralLink}
+                    value={referralUrl}
+                    className="min-w-0 flex-1 rounded-lg border border-rule bg-black/25 px-3 py-2 font-display text-[11px] text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void copyReferralUrl()}
+                    className="btn-neon focus-ring rounded-lg px-4 py-2 text-[12px] font-bold"
+                  >
+                    {copied ? d.wheel.copied : d.wheel.copyLink}
+                  </button>
+                </div>
+              ) : null}
+            </div>
           ) : null}
 
           {state ? (
@@ -423,18 +607,97 @@ export function Wheel() {
             </motion.p>
           ) : null}
 
-          {prize !== null ? (
+          {spinResult ? (
             <motion.div
               initial={{ opacity: 0, y: 16, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
-              className="mt-6 flex items-center gap-4 rounded-2xl border border-foil/40 bg-foil/[0.1] px-6 py-5"
+              role="status"
+              aria-live="polite"
+              className="mt-6 rounded-2xl border border-foil/40 bg-foil/[0.1] px-6 py-5"
             >
-              <span className="gold-text font-display tnum text-4xl font-bold">
-                +{formatCurrency(prize, locale)}
-              </span>
-              <p className="text-sm leading-7 text-mint">{d.wheel.won}</p>
+              {spinResult.kind === "cash" ? (
+                <div className="flex items-center gap-4">
+                  <span dir="ltr" className="gold-text font-display tnum text-4xl font-bold">
+                    +{formatCurrency(spinResult.cashAmount, locale)}
+                  </span>
+                  <p className="text-sm leading-7 text-mint">
+                    {isDemoSession ? d.wheel.demoCashCredited : d.wheel.cashCredited}
+                  </p>
+                </div>
+              ) : null}
+              {spinResult.kind === "bonus-spin" ? (
+                <p className="text-sm leading-7 text-mint">
+                  {t(
+                    isDemoSession ? d.wheel.demoBonusSpinRecorded : d.wheel.bonusSpinRecorded,
+                    { n: n(spinResult.bonusSpins) },
+                  )}{" "}
+                  {d.wheel.noCashCredited}
+                </p>
+              ) : null}
+              {spinResult.kind === "zero" ? (
+                <p className="text-sm leading-7 text-mint">{d.wheel.noCashAwarded}</p>
+              ) : null}
+              {spinResult.kind === "cash" && spinResult.bonusSpins > 0 ? (
+                <p className="mt-2 text-sm leading-7 text-mint">
+                  {t(
+                    isDemoSession ? d.wheel.demoBonusSpinRecorded : d.wheel.bonusSpinRecorded,
+                    { n: n(spinResult.bonusSpins) },
+                  )}
+                </p>
+              ) : null}
+              {spinResult.adjustedForProfit ? (
+                <p className="mt-2 text-sm leading-7 text-foil">{d.wheel.adjustedOutcome}</p>
+              ) : null}
             </motion.div>
+          ) : null}
+
+          {fairness ? (
+            <div className="mt-5 rounded-2xl border border-neon-2/30 bg-neon-2/[0.05] px-5 py-4">
+              <p className="micro text-neon-2">{d.wheel.fairKicker}</p>
+              <p className="mt-2 text-[12px] leading-7 text-mint">{d.wheel.fairBody}</p>
+              <dl className="mt-3 grid gap-2 text-[11px] text-mint">
+                <div className="flex justify-between gap-3">
+                  <dt>{d.wheel.fairCommit}</dt>
+                  <dd dir="ltr" className="break-all font-display text-white">{fairness.commitment}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt>{d.wheel.fairDigest}</dt>
+                  <dd dir="ltr" className="break-all font-display text-white">{fairness.digest}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt>{d.wheel.fairReveal}</dt>
+                  <dd dir="ltr" className="break-all font-display text-white">{fairness.serverSeed}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt>{d.wheel.fairClient}</dt>
+                  <dd dir="ltr" className="break-all font-display text-white">{fairness.clientSeed}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt>{d.wheel.fairNonce}</dt>
+                  <dd dir="ltr" className="break-all font-display text-white">{fairness.nonce}</dd>
+                </div>
+              </dl>
+              <p
+                role="status"
+                aria-live="polite"
+                className={`mt-3 text-[11px] font-bold ${
+                  serverVerification === "failed" || !fairness.verified
+                    ? "text-red-300"
+                    : serverVerification === "verified"
+                      ? "text-neon-2"
+                      : "text-mint"
+                }`}
+              >
+                {serverVerification === "failed" || !fairness.verified
+                  ? d.wheel.fairMismatch
+                  : serverVerification === "verified"
+                    ? d.wheel.fairVerified
+                    : serverVerification === "unavailable"
+                      ? d.wheel.fairUnavailable
+                      : d.wheel.fairChecking}
+              </p>
+            </div>
           ) : null}
         </div>
       </div>

@@ -21,8 +21,9 @@ import {
   phase2Readiness,
 } from "../src/lib/phase2Policy.ts";
 import { PHASE2_RESIDUAL_RISKS, runPhase2SecurityAudit } from "../src/lib/phase2SecurityAudit.ts";
-import { isPreviewAppState } from "../src/lib/demoSession.ts";
-import { previewVaultCandles, previewVaultPayload } from "../src/lib/previewCandles.ts";
+import { buyDemoTickets, createDemoState, createPreviewState, DEMO_WALLET_ADDRESS, isPreviewAppState } from "../src/lib/demoSession.ts";
+import { previewVaultCandles, previewVaultEvents, previewVaultPayload } from "../src/lib/previewCandles.ts";
+import { buildTimeCandles, DAY, HOUR } from "../src/lib/candleSeries.ts";
 import { isNonLivePreview, previewProgress, previewRoundState, previewState, previewTicketBySerial } from "../src/lib/previewFallback.ts";
 import {
   PHASE2_BASELINE_HEAD,
@@ -299,6 +300,57 @@ test("Phase 2 row 18: pre-Phase-2 snapshot is restorable and rollback plan is do
   assert.equal(PHASE2_CHECKLIST_ROWS.find((row) => row.id === 19)?.status, "NO-GO / PENDING OWNER DECISION");
 });
 
+test("preview round price matches all seven tier configurations", async () => {
+  const previousMode = process.env.BETX_MODE;
+  process.env.BETX_MODE = "demo";
+  try {
+    const fixedNow = Date.UTC(2026, 0, 1, 0, 0, 0);
+    const state = previewState(fixedNow);
+    const progress = previewProgress(fixedNow);
+    const expectedPrices = [
+      ["starter_1", 1],
+      ["bronze_5", 5],
+      ["silver_10", 10],
+      ["gold_25", 25],
+      ["platinum_50", 50],
+      ["diamond_100", 100],
+      ["vip_whale_200", 200],
+    ];
+
+    assert.equal(expectedPrices.length, state.tiers.length);
+    for (const [code, expectedPrice] of expectedPrices) {
+      const tier = state.tiers.find((item) => item.code === code);
+      const progressRow = progress.find((item) => item.code === code);
+      assert.ok(tier);
+      assert.ok(progressRow);
+
+      const preview = previewRoundState(code, fixedNow);
+      assert.equal(preview.round?.tierCode, code);
+      assert.equal(preview.round?.priceUsd, expectedPrice);
+      assert.equal(preview.round?.capacity, tier.capacity);
+      assert.equal(preview.round?.sold, progressRow.sold);
+      assert.equal(preview.round?.remaining, tier.capacity - progressRow.sold);
+      assert.equal(preview.round?.prize, tier.prize);
+      assert.equal(preview.round?.treasuryContribution, tier.treasury);
+      assert.equal(preview.round?.adminGrossRevenue, tier.admin);
+      assert.equal(preview.round?.fee, tier.treasury + tier.admin);
+      assert.equal(preview.round?.tickets.length, progressRow.sold);
+    }
+
+    const route = await readFile(new URL("../src/app/api/rounds/state/route.ts", import.meta.url), "utf8");
+    const previewSource = await readFile(new URL("../src/lib/previewFallback.ts", import.meta.url), "utf8");
+    const storeSource = await readFile(new URL("../src/lib/store.ts", import.meta.url), "utf8");
+
+    assert.match(route, /previewRoundState\(tierCode\)/);
+    assert.match(previewSource, /priceUsd: tier\.priceUsd/);
+    assert.match(storeSource, /snapshotTicketPrice = Number\(roundTierSnapshot\?\.priceUsd\)/);
+    assert.match(storeSource, /const cost = roundMoney\(take \* tier\.priceUsd\)/);
+  } finally {
+    if (previousMode === undefined) delete process.env.BETX_MODE;
+    else process.env.BETX_MODE = previousMode;
+  }
+});
+
 test("non-live preview supplies complete tier, pool and candle data", () => {
   const previousMode = process.env.BETX_MODE;
   process.env.BETX_MODE = "demo";
@@ -361,13 +413,159 @@ test("non-live preview supplies complete tier, pool and candle data", () => {
       assert.equal(payload.tf, tf);
       assert.ok(payload.candles.length > 0);
       assert.equal(payload.summary.count, payload.candles.length);
+      assert.equal(payload.summary.initialCapital, 20);
+      assert.equal(payload.summary.current, 20);
+      assert.equal(payload.candles[payload.candles.length - 1].c, 20);
+      assert.ok(payload.candles.filter((candle) => candle.n > 0).every((candle) => candle.fees >= 0));
+      assert.equal(payload.candles.some((candle) => candle.c < candle.o), false, "no payout means no red candle");
       for (const candle of payload.candles) {
         assert.ok(Number.isFinite(candle.t));
         assert.ok(candle.h >= Math.max(candle.o, candle.c));
         assert.ok(candle.l <= Math.min(candle.o, candle.c));
-        assert.ok(candle.volume >= 0 && candle.fees >= 0 && candle.n >= 1);
+        assert.ok(candle.volume >= 0 && candle.fees >= 0 && candle.n >= 0);
+        if (candle.n === 0) {
+          assert.equal(candle.o, candle.c);
+          assert.equal(candle.h, candle.o);
+          assert.equal(candle.l, candle.o);
+        }
       }
     }
+
+    const ledger = previewVaultCandles("24h", fixedNow);
+    assert.equal(ledger[0].o, 20);
+    const previewAppState = createPreviewState("en", fixedNow);
+    assert.equal(previewAppState.vault.balance, ledger[ledger.length - 1].c);
+    assert.equal(previewAppState.vault.initialCapital, 20);
+  } finally {
+    if (previousMode === undefined) delete process.env.BETX_MODE;
+    else process.env.BETX_MODE = previousMode;
+  }
+});
+
+test("candle builder derives OHLC from recorded balance events only", () => {
+  const events = [
+    { ts: 0, delta: 20, balanceAfter: 20, kind: "vault_seed" },
+    { ts: HOUR, delta: 7.5, balanceAfter: 27.5, kind: "treasury_contribution" },
+    { ts: HOUR * 2, delta: 0.5, balanceAfter: 28, kind: "fee" },
+  ];
+  const candles = buildTimeCandles(events, HOUR, 2 * HOUR, 3 * HOUR, 20, 28);
+  assert.equal(candles.length, 3);
+  assert.deepEqual(
+    candles.map((candle) => [candle.o, candle.h, candle.l, candle.c, candle.volume, candle.fees, candle.n]),
+    [
+      [20, 27.5, 20, 27.5, 7.5, 7.5, 1],
+      [27.5, 28, 27.5, 28, 0.5, 0.5, 1],
+      [28, 28, 28, 28, 0, 0, 0],
+    ],
+  );
+  assert.ok(candles.every((candle) => candle.c >= candle.o), "inflows alone must never create red candles");
+
+  const withOutflow = [
+    ...events,
+    { ts: HOUR * 3, delta: -5, balanceAfter: 23, kind: "prize" },
+    { ts: HOUR * 4, delta: 7.5, balanceAfter: 30.5, kind: "treasury_contribution" },
+  ];
+  const mixed = buildTimeCandles(withOutflow, HOUR, 4 * HOUR, 5 * HOUR, 20, 30.5);
+  assert.equal(mixed[2].o, 28);
+  assert.equal(mixed[2].h, 28);
+  assert.equal(mixed[2].l, 23);
+  assert.equal(mixed[2].c, 23);
+  assert.equal(mixed[2].volume, 5);
+  assert.equal(mixed[2].fees, 0);
+  assert.equal(mixed[3].c >= mixed[3].o, true);
+  assert.ok(mixed.every((candle, index) => index === 0 || (candle.outflow ?? 0) > 0 || candle.c >= mixed[index - 1].c));
+  for (const candle of mixed) {
+    assert.ok(candle.h >= Math.max(candle.o, candle.c));
+    assert.ok(candle.l <= Math.min(candle.o, candle.c));
+  }
+});
+
+test("unified 5m preview uses 5-minute buckets, flatlines on idle buckets, and reflects outflows", () => {
+  const fixedNow = Date.UTC(2026, 0, 1);
+  const stepMs = 300_000;
+  const series = previewVaultCandles("5m", fixedNow);
+  assert.ok(series.length >= 2);
+  assert.equal(series[1].t - series[0].t, stepMs);
+  assert.equal(series[0].n, 0);
+  assert.equal(series[0].o, series[0].c);
+
+  const outflowTs = Math.floor(fixedNow / stepMs) * stepMs - 2 * stepMs + Math.floor(stepMs / 2);
+  const outflows = [{ ts: outflowTs, amount: 6, kind: "prize" }];
+  const withOutflow = previewVaultCandles("5m", fixedNow, { outflows, current: 20 });
+  const outflowBucket = Math.floor(outflowTs / stepMs) * stepMs;
+  const outflowCandle = withOutflow.find((c) => c.t === outflowBucket);
+  assert.ok(outflowCandle, "expected candle for outflow bucket");
+  assert.ok((outflowCandle.outflow ?? 0) >= 6);
+  assert.ok(outflowCandle.c < outflowCandle.o, "verified outflow produces a red candle");
+});
+
+test("demo preview keeps 50 seats interactive only while maintenance is off", () => {
+  const previousMode = process.env.BETX_MODE;
+  const previousMaintenance = process.env.MAINTENANCE_MODE;
+  const previousPublicMaintenance = process.env.NEXT_PUBLIC_MAINTENANCE_MODE;
+  const restore = (key, value) => {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  };
+  process.env.BETX_MODE = "demo";
+
+  try {
+    process.env.MAINTENANCE_MODE = "false";
+    process.env.NEXT_PUBLIC_MAINTENANCE_MODE = "false";
+
+    const open = previewState(Date.UTC(2026, 0, 1));
+    assert.equal(open.config.live, false);
+    assert.equal(open.config.paymentsEnabled, false);
+    assert.equal(open.config.maintenanceMode, false);
+    assert.equal(open.round.capacity, 50);
+    assert.equal(open.round.sold, 18);
+    assert.equal(open.round.tickets.length, 18);
+    assert.equal(open.round.remaining, 32);
+
+    const demo = createDemoState(DEMO_WALLET_ADDRESS, "en", Date.UTC(2026, 0, 1));
+    assert.equal(demo.user?.balance, 1000);
+    assert.equal(demo.round.capacity, 50);
+    assert.equal(demo.round.tickets.length, 0);
+
+    const purchased = buyDemoTickets(demo, 5);
+    assert.equal(purchased.error, null);
+    assert.equal(purchased.serials.length, 5);
+    assert.equal(new Set(purchased.serials).size, 5);
+    assert.equal(purchased.state.round.sold, 5);
+    assert.equal(purchased.state.user?.balance, 995);
+
+    process.env.MAINTENANCE_MODE = "true";
+    process.env.NEXT_PUBLIC_MAINTENANCE_MODE = "true";
+
+    const blocked = previewState(Date.UTC(2026, 0, 1));
+    assert.equal(blocked.config.maintenanceMode, true);
+    assert.equal(blocked.round.capacity, 50);
+    assert.equal(blocked.round.tickets.length, 18);
+  } finally {
+    restore("BETX_MODE", previousMode);
+    restore("MAINTENANCE_MODE", previousMaintenance);
+    restore("NEXT_PUBLIC_MAINTENANCE_MODE", previousPublicMaintenance);
+  }
+});
+
+test("demo round prize keeps its round id after the pool rolls over", () => {
+  const previousMode = process.env.BETX_MODE;
+  process.env.BETX_MODE = "demo";
+  try {
+    const now = Date.UTC(2026, 0, 1);
+    let demo = createDemoState(DEMO_WALLET_ADDRESS, "en", now);
+    for (let i = 0; i < 5; i += 1) {
+      const result = buyDemoTickets(demo, 10);
+      assert.equal(result.error, null);
+      demo = result.state;
+    }
+
+    assert.equal(demo.round.id, 2);
+    assert.equal(demo.round.sold, 0);
+    assert.equal(previewProgress(now).find((row) => row.code === "starter_1")?.sold, 18);
+    assert.equal(demo.activity[0].type, "prize");
+    assert.equal(demo.activity[0].roundId, 1);
+    assert.equal(demo.activity[0].amount, 37.5);
   } finally {
     if (previousMode === undefined) delete process.env.BETX_MODE;
     else process.env.BETX_MODE = previousMode;
@@ -386,7 +584,7 @@ test("non-live preview UI keeps purchases and spins local", async () => {
   const sw = await readSource("../public/sw.js");
   const swBuilder = await readSource("../scripts/build-sw.cjs");
   const clientI18n = await readSource("../src/i18n/client.tsx");
-  const page = await readSource("../src/app/%5Blocale%5D/page.tsx");
+  const page = await readSource("../src/app/%5Blocale%5D/(platform)/layout.tsx");
   const sections = await readSource("../src/components/Sections.tsx");
   const onchain = await readSource("../src/components/OnchainTreasury.tsx");
   const pool = await readSource("../src/components/PoolBand.tsx");
@@ -398,13 +596,29 @@ test("non-live preview UI keeps purchases and spins local", async () => {
   assert.doesNotMatch(provider, /demoEnabled \? !isDemoSession/);
 
   const previewBranch = wheel.indexOf("if (isPreview) {");
-  const apiSpin = wheel.indexOf("const res = await spin();");
+  const apiSpin = wheel.search(/const res = await spin\(\s*spinKeyRef\.current,/);
   assert.ok(previewBranch > -1 && apiSpin > previewBranch);
   assert.match(wheel, /const isDisabled = spinning \|\| \(!isPreview &&/);
 
   assert.match(chart, /const previewChart = demoEnabled \|\| isPreview;/);
-  assert.match(chart, /setData\(previewVaultPayload\(tf\)\)/);
+  assert.match(chart, /setData\(previewVaultPayload\(tf, Date\.now\(\), activeBalance, chartInitial, chartFloor\)\)/);
+  assert.match(chart, /withActiveBalance\(rawCurrent, activeBalance, chartInitial, chartFloor\)/);
   assert.match(chart, /ledgerVerified \|\| previewChart/);
+  assert.equal((chart.match(/d\.vaultChart\.kickerDemo/g) ?? []).length >= 2, true);
+  assert.match(chart, /signedMoney\(sum\.change\)/);
+  assert.match(chart, /signedPercent\(sum\.changePct\)/);
+  assert.match(chart, /unicodeBidi: "isolate"/);
+  assert.match(chart, /addEventListener\("wheel", onWheel, \{ passive: false \}\)/);
+  assert.match(chart, /setPointerCapture\(e\.pointerId\)/);
+  assert.match(chart, /const mode = priceAxis \? "price" : timeAxis \? "time" : "plot";/);
+  assert.match(chart, /drag\.mode\.startsWith\("time"\)/);
+  assert.match(chart, /\(x < padL \|\| x > w - padR\) && y <= timeY/);
+  assert.match(chart, /role="slider"/);
+  assert.match(chart, /aria-valuenow=\{Math\.round\(offset\)\}/);
+  assert.match(chart, /drag\.mode === "plot"/);
+  assert.match(chart, /visibleCandles/);
+  assert.match(chart, /setView\(null\);\s+setPriceView\(null\);/);
+  assert.match(chart, /labels\.history/);
 
   assert.match(stateRoute, /if \(isNonLivePreview\(\)\) return previewResponse\(\);/);
   assert.match(roundRoute, /if \(previewable\) \{/);
@@ -427,7 +641,7 @@ test("non-live preview UI keeps purchases and spins local", async () => {
   assert.match(clientI18n, /mounted && iso \? df\.format/);
   assert.match(page, /initialState = demoEnabled \? previewState\(SERVER_RENDERED_AT\) : null/);
   assert.match(page, /<AppProvider initialState=\{initialState\}/);
-  assert.match(page, /<SiteFooter year=\{new Date\(SERVER_RENDERED_AT\)\.getUTCFullYear\(\)\}/);
+  assert.match(page, /year=\{new Date\(SERVER_RENDERED_AT\)\.getUTCFullYear\(\)\}/);
   assert.doesNotMatch(sections, /new Date\(\)\.getFullYear\(\)/);
   assert.match(onchain, /mounted && data/);
   for (const [label, source] of Object.entries({ sections, pool, wallet, winners, verify })) {

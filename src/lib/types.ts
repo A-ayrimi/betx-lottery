@@ -1,6 +1,18 @@
 import type { getState } from "@/lib/store";
 
-export type AppState = Awaited<ReturnType<typeof getState>>;
+export interface ActivityItem {
+  id: number;
+  type: "ticket_buy" | "prize";
+  user: string;
+  amount: number;
+  at: string;
+  roundId?: number | null;
+}
+
+export type AppState = Omit<Awaited<ReturnType<typeof getState>>, "activity"> & {
+  activity: ActivityItem[];
+  demoTierRounds?: Record<string, RoundState>;
+};
 export type UserState = NonNullable<AppState["user"]>;
 export type RoundState = NonNullable<AppState["round"]>;
 export type TicketStub = RoundState["tickets"][number];
@@ -13,10 +25,14 @@ export interface DrawResult {
   winningSerial: string;
   prize: number;
   fee: number;
+  adminGrossRevenue: number;
   roundId: number;
+  seedHash?: string;
   serverSeed?: string;
   drawnAt?: string;
   adminWallet?: string;
+  winnerWalletAddress?: string | null;
+  winnerAccount?: string | null;
   serials?: string[];
   youWon?: boolean;
   yourTickets?: number;

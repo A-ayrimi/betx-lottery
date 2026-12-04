@@ -3,12 +3,15 @@
 import Image from "next/image";
 import { motion } from "framer-motion";
 import { useApp } from "./AppProvider";
-import { usd } from "@/lib/format";
+import { usd, USD_LTR_PROPS } from "@/lib/format";
 import { payoutVars } from "@/lib/payoutCopy";
+import { LTR_PAYOUT_KEYS } from "@/lib/ltrCopyKeys";
+import type { ReactNode } from "react";
 import { AnimatedMoney } from "./AnimatedMoney";
 import { GoldDollars3D } from "./GoldDollars3D";
 import { OnchainTreasury } from "./OnchainTreasury";
 import { BalanceBadge } from "./BalanceBadge";
+import { LtrTemplate } from "./LtrText";
 import { useI18n } from "@/i18n/client";
 
 const fade = {
@@ -21,10 +24,12 @@ const fade = {
 };
 
 export function Hero() {
-  const { state, loading, dataUnavailable, isPreview, isDemoSession, setToast } = useApp();
+  const { state, loading, dataUnavailable, isPreview, isDemoSession, selectedTierCode, setToast } = useApp();
   const { d, t, n, locale } = useI18n();
   const v = state?.vault;
-  const tier = state?.tiers[0];
+  const tiers = state?.tiers ?? [];
+  const activeTierCode = selectedTierCode || state?.round?.tierCode || tiers[0]?.code;
+  const tier = tiers.find((t) => t.code === activeTierCode) ?? tiers[0];
   const profit = v ? v.balance - v.initialCapital : null;
   const maintenance = Boolean(state?.config?.maintenanceMode ?? state?.config?.maintenance);
   const demo = isPreview || isDemoSession || (state ? !state.config.live : false);
@@ -70,7 +75,6 @@ export function Hero() {
             variants={fade}
             initial="hidden"
             animate="show"
-            dir="ltr"
             className="micro inline-flex items-center gap-2 rounded-full border border-foil/30 bg-foil/[0.08] px-3.5 py-2 text-foil"
           >
             {d.ui.heroBadge}
@@ -89,7 +93,7 @@ export function Hero() {
           </motion.h1>
 
           <motion.p custom={2} variants={fade} initial="hidden" animate="show" className="mt-6 max-w-[54ch] text-[17px] leading-9 text-mint">
-            {t(d.hero.body, payout)}
+            <LtrTemplate template={d.hero.body} vars={payout} keys={LTR_PAYOUT_KEYS} />
           </motion.p>
 
           <motion.div custom={3} variants={fade} initial="hidden" animate="show" className="mt-9 flex flex-wrap items-center gap-3">
@@ -115,7 +119,7 @@ export function Hero() {
           </motion.div>
 
           <motion.div custom={4} variants={fade} initial="hidden" animate="show" className="mt-10 flex flex-wrap items-center gap-x-8 gap-y-4">
-            <Stat label={d.ui.statInitialLabel} value={v ? `${usd(v.initialCapital, locale)}` : d.ui.noData} note={d.hero.statInitial} />
+            <Stat label={d.ui.statInitialLabel} value={v ? usd(v.initialCapital, locale) : d.ui.noData} note={d.hero.statInitial} />
             <Stat
               label={d.ui.statProfitLabel}
               value={profit === null ? d.ui.noData : `${profit > 0 ? "+" : ""}${usd(profit, locale)}`}
@@ -146,7 +150,7 @@ export function Hero() {
               </span>
             </div>
 
-            <p dir="ltr" className="font-display tnum mt-5 text-[clamp(2.8rem,7vw,4.1rem)] font-bold leading-none text-white">
+            <p {...USD_LTR_PROPS} className="font-display tnum mt-5 text-[clamp(2.8rem,7vw,4.1rem)] font-bold leading-none text-white">
               {v ? <AnimatedMoney value={v.balance} /> : d.ui.noData}
             </p>
             <p role={dataUnavailable ? "alert" : undefined} className="mt-2 text-sm text-mint">
@@ -162,20 +166,22 @@ export function Hero() {
                 {v?.adminWallet ?? state?.config.adminWallet ?? d.ui.noData}
               </p>
               <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-mint">
-                <span>
-                  {d.hero.treasuryAllocation}:{" "}
-                  <span dir="ltr" className="font-display tnum font-bold text-white">
-                    {v ? `${usd(v.totalFees, locale)}` : d.ui.noData}
+                <span className="inline-flex items-center gap-1">
+                  <span>{d.hero.treasuryAllocation}:</span>
+                  <span {...USD_LTR_PROPS} className="font-display tnum font-bold text-white">
+                    {v ? usd(v.totalFees, locale) : d.ui.noData}
                   </span>
                 </span>
-                <span className="text-foil/80">
-                  {d.hero.adminEarnings}:{" "}
-                  <span dir="ltr" className="font-display tnum font-bold text-white">
-                    {v ? `${usd(v.adminEarnings, locale)}` : d.ui.noData}
+                <span className="inline-flex items-center gap-1 text-foil/80">
+                  <span>{d.hero.adminEarnings}:</span>
+                  <span {...USD_LTR_PROPS} className="font-display tnum font-bold text-white">
+                    {v ? usd(v.adminEarnings, locale) : d.ui.noData}
                   </span>
                 </span>
               </div>
-              <p className="mt-1 text-[10px] text-mint/60">{t(d.hero.treasuryNote, payout)}</p>
+              <p className="mt-1 text-[10px] text-mint/60">
+                <LtrTemplate template={d.hero.treasuryNote} vars={payout} keys={LTR_PAYOUT_KEYS} />
+              </p>
             </div>
 
             <div className="mt-3">
@@ -185,12 +191,22 @@ export function Hero() {
             <div className="mt-7 grid grid-cols-2 gap-3">
               <Cell
                 label={d.hero.cellFee}
-                value={tier ? `${usd(tier.treasury, locale)} + ${usd(tier.admin, locale)}` : state ? `${usd(state.config.treasuryContributionPerRound, locale)} + ${usd(state.config.adminGrossRevenuePerRound, locale)}` : d.ui.noData}
-                note={t(d.hero.cellFeeNote, payout)}
+                value={
+                  tier
+                    ? `${usd(tier.treasury, locale)} + ${usd(tier.admin, locale)}`
+                    : state
+                      ? `${usd(state.config.treasuryContributionPerRound, locale)} + ${usd(state.config.adminGrossRevenuePerRound, locale)}`
+                      : d.ui.noData
+                }
+                note={<LtrTemplate template={d.hero.cellFeeNote} vars={payout} keys={LTR_PAYOUT_KEYS} />}
               />
-              <Cell label={d.hero.cellPrize} value={tier ? `${usd(tier.prize, locale)}` : state ? `${usd(state.config.prizePerRound, locale)}` : d.ui.noData} note={t(d.hero.cellPrizeNote, payout)} />
-              <Cell label={d.hero.cellOdds} value={tier ? `${n(1)}/${n(tier.capacity)}` : state ? `${n(1)}/${n(state.config.roundCapacity)}` : d.ui.noData} note={t(d.hero.cellOddsNote, payout)} />
-              <Cell label={d.hero.cellCap} value={tier ? n(tier.capacity) : state ? n(state.config.roundCapacity) : d.ui.noData} note={t(d.hero.cellCapNote, payout)} />
+              <Cell
+                label={d.hero.cellPrize}
+                value={tier ? usd(tier.prize, locale) : state ? usd(state.config.prizePerRound, locale) : d.ui.noData}
+                note={<LtrTemplate template={d.hero.cellPrizeNote} vars={payout} keys={LTR_PAYOUT_KEYS} />}
+              />
+              <Cell label={d.hero.cellOdds} value={tier ? `${n(1)}/${n(tier.capacity)}` : state ? `${n(1)}/${n(state.config.roundCapacity)}` : d.ui.noData} note={<LtrTemplate template={d.hero.cellOddsNote} vars={payout} keys={LTR_PAYOUT_KEYS} />} />
+              <Cell label={d.hero.cellCap} value={tier ? n(tier.capacity) : state ? n(state.config.roundCapacity) : d.ui.noData} note={<LtrTemplate template={d.hero.cellCapNote} vars={payout} keys={LTR_PAYOUT_KEYS} />} />
             </div>
 
             {v ? (
@@ -209,7 +225,7 @@ function Stat({ label, value, note, tone }: { label: string; value: string; note
   return (
     <div>
       <p className="micro text-mint">{label}</p>
-      <p dir="ltr" className={`font-display tnum mt-1.5 text-2xl font-bold ${tone === "foil" ? "text-foil" : "text-white"}`}>
+      <p {...USD_LTR_PROPS} className={`font-display tnum mt-1.5 text-2xl font-bold ${tone === "foil" ? "text-foil" : "text-white"}`}>
         {value}
       </p>
       <p className="mt-0.5 text-xs text-mint/70">{note}</p>
@@ -217,11 +233,11 @@ function Stat({ label, value, note, tone }: { label: string; value: string; note
   );
 }
 
-function Cell({ label, value, note }: { label: string; value: string; note: string }) {
+function Cell({ label, value, note }: { label: string; value: string; note: ReactNode }) {
   return (
     <div className="rounded-xl border border-rule bg-black/25 px-4 py-3">
       <p className="text-[11px] text-mint">{label}</p>
-      <p dir="ltr" className="font-display tnum mt-1 text-xl font-bold text-white">
+      <p {...USD_LTR_PROPS} className="font-display tnum mt-1 whitespace-nowrap text-xl font-bold text-white">
         {value}
       </p>
       <p className="mt-0.5 text-[10px] text-mint/70">{note}</p>

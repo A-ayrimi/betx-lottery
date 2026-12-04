@@ -57,7 +57,7 @@ export function buildMetadata({
       url,
       locale: intlTags[locale].replace("-", "_"),
       alternateLocale: locales.filter((l) => l !== locale).map((l) => intlTags[l].replace("-", "_")),
-      images: [{ url: ogImage, width: 1200, height: 630, alt: "BETX — Turn your luck into dollars" }],
+      images: [{ url: ogImage, width: 1200, height: 630, alt: "BETX — Every choice, with transparency." }],
     },
     twitter: {
       card: "summary_large_image",

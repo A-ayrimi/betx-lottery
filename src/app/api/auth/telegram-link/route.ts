@@ -5,6 +5,8 @@ import { loginTokens } from "@/db/schema";
 import { config } from "@/lib/config";
 import { setSession } from "@/lib/store";
 import { maintenanceBlocked } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
+import { parseJson, loginTokenSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -12,7 +14,9 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const blocked = maintenanceBlocked();
   if (blocked) return blocked;
-  const token = req.nextUrl.searchParams.get("token") || "";
+  const { token } = parseJson(loginTokenSchema, {
+    token: req.nextUrl.searchParams.get("token") || "",
+  });
   const claimed = await db
     .update(loginTokens)
     .set({ used: true })

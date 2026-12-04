@@ -6,14 +6,53 @@ import { assertMutationsOpen } from "./mutationGuard.ts";
 
 type Database = NodePgDatabase<Record<string, never>>;
 
-const COUNTED_STATUSES = [
+export const DEPOSIT_LIMIT_COUNTED_STATUSES = [
   "waiting",
   "confirming",
   "confirmed",
+  "credit_deferred",
+  "credit_deferred_limit",
   "sending",
   "partially_paid",
   "finished",
 ];
+
+export const RECOVERABLE_SOLANA_DEPOSIT_STATUSES = [
+  "pending",
+  "confirming",
+  "confirmed",
+  "credit_deferred",
+  "credit_deferred_limit",
+] as const;
+
+const CREDIT_DEFERRED_FROM_STATUSES = [
+  "confirming",
+  "confirmed",
+  "credit_deferred",
+  "credit_deferred_limit",
+];
+
+export async function deferSolanaDepositCredit(
+  database: Database,
+  depositId: number,
+  reason: "daily_limit" | "retryable_error",
+) {
+  return database
+    .update(deposits)
+    .set({
+      status: reason === "daily_limit" ? "credit_deferred_limit" : "credit_deferred",
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(deposits.id, depositId),
+        eq(deposits.provider, "solana"),
+        eq(deposits.credited, false),
+        inArray(deposits.status, CREDIT_DEFERRED_FROM_STATUSES),
+      ),
+    )
+    .returning({ id: deposits.id });
+}
 
 export function isValidDepositIdempotencyKey(value: unknown): value is string {
   return (
@@ -96,7 +135,7 @@ export async function reserveDeposit(
           and(
             eq(deposits.userId, params.userId),
             gte(deposits.createdAt, new Date(now.getTime() - 24 * 60 * 60 * 1000)),
-            inArray(deposits.status, COUNTED_STATUSES),
+            inArray(deposits.status, DEPOSIT_LIMIT_COUNTED_STATUSES),
           ),
         );
       if (Number(totals?.total ?? 0) + params.amount > limit) {

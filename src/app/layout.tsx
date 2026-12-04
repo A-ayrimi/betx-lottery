@@ -6,15 +6,16 @@ import "@fontsource-variable/vazirmatn";
 import "@fontsource-variable/space-grotesk";
 import "@fontsource-variable/manrope";
 import "./globals.css";
+import DevErrorFilter from "@/components/DevErrorFilter";
 import { defaultLocale, dirOf, isLocale } from "@/i18n/config";
 import { config } from "@/lib/config";
 
 export const metadata: Metadata = {
   metadataBase: new URL(config.appUrl),
   // Titles are fully composed per page (each dictionary already ends with “| BETX”).
-  title: "BETX | One ticket. One chance. Automated BETX-verified draws.",
+  title: "BETX | Every choice, with transparency.",
   description:
-    "BETX lucky pool: tiered tickets, provably-fair draws with automated BETX verification, a free daily wheel and secure SPL-USDC withdrawals on Solana.",
+    "Explore BETX ticket pools, published rules, and draw records available after approval and settlement. Check results through the public verifier. 18+ where permitted.",
   applicationName: "BETX",
   manifest: "/manifest.webmanifest",
   appleWebApp: { capable: true, title: "BETX", statusBarStyle: "black-translucent" },
@@ -45,7 +46,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   return (
     <html lang={locale} dir={dirOf(locale)}>
       <body className="min-h-screen antialiased">
-        {process.env.NODE_ENV === "production" ? null : <Script src="/dev-error-filter.js" strategy="beforeInteractive" />}
+        {process.env.NODE_ENV === "production" ? null : <DevErrorFilter />}
         {children}
         <Script src="https://telegram.org/js/telegram-web-app.js" strategy="afterInteractive" />
       </body>

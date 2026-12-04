@@ -180,12 +180,14 @@ CREATE TABLE "tickets" (
 	"amount_usd" numeric(12, 2) DEFAULT '1' NOT NULL,
 	"kind" text DEFAULT 'gold' NOT NULL,
 	"ticket_serial" text NOT NULL,
+	"slot_number" integer NOT NULL,
 	"username" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"wallet_address" text,
 	"transaction_signature" text,
 	"status" text DEFAULT 'active' NOT NULL,
-	CONSTRAINT "tickets_ticket_serial_unique" UNIQUE("ticket_serial")
+	CONSTRAINT "tickets_ticket_serial_unique" UNIQUE("ticket_serial"),
+	CONSTRAINT "tickets_round_slot_unique" UNIQUE("round_id", "slot_number")
 );
 
 CREATE INDEX "tickets_tier_id_idx" ON "tickets" ("tier_id");
@@ -263,9 +265,44 @@ CREATE TABLE "wallet_nonces" (
 CREATE TABLE "wheel_spins" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"user_id" integer NOT NULL,
+	"wallet_address" text,
 	"prize" numeric(12, 2) NOT NULL,
+	"sector_index" integer,
+	"spin_type" text,
+	"idempotency_key" text,
+	"source_ledger_id" integer,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
+
+ALTER TABLE "wheel_spins"
+  ADD COLUMN IF NOT EXISTS "server_seed" text,
+  ADD COLUMN IF NOT EXISTS "server_seed_hash" text,
+  ADD COLUMN IF NOT EXISTS "client_seed" text,
+  ADD COLUMN IF NOT EXISTS "spin_nonce" text,
+  ADD COLUMN IF NOT EXISTS "profit_cents_at_spin" integer;
+
+CREATE UNIQUE INDEX "wheel_spins_idempotency_key_unique" ON "wheel_spins" ("idempotency_key");
+CREATE UNIQUE INDEX "wheel_spins_welcome_user_unique" ON "wheel_spins" ("user_id") WHERE "spin_type" = 'welcome';
+CREATE UNIQUE INDEX "wheel_spins_referral_event_unique" ON "wheel_spins" ("source_ledger_id") WHERE "spin_type" = 'referral';
+CREATE UNIQUE INDEX "wheel_spins_spin_nonce_unique" ON "wheel_spins" ("spin_nonce");
+
+CREATE TABLE "wheel_spin_commitments" (
+	"id" serial PRIMARY KEY NOT NULL,
+	"user_id" integer NOT NULL,
+	"nonce" text NOT NULL,
+	"server_seed" text NOT NULL,
+	"server_seed_hash" text NOT NULL,
+	"client_seed" text,
+	"status" text DEFAULT 'COMMITTED' NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
+	"used_spin_id" integer,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "wheel_spin_commitments_nonce_unique" UNIQUE("nonce"),
+	CONSTRAINT "wheel_spin_commitments_status_valid" CHECK ("status" IN ('COMMITTED', 'USED', 'EXPIRED'))
+);
+
+CREATE UNIQUE INDEX "wheel_spin_commitments_used_spin_unique" ON "wheel_spin_commitments" ("used_spin_id") WHERE "used_spin_id" IS NOT NULL;
+CREATE INDEX "wheel_spin_commitments_user_status_idx" ON "wheel_spin_commitments" ("user_id", "status");
 
 CREATE TABLE "withdrawals" (
 	"id" serial PRIMARY KEY NOT NULL,
@@ -380,6 +417,14 @@ ALTER TABLE "vault_snapshots"
 ALTER TABLE "wheel_spins"
   ADD CONSTRAINT "wheel_spins_user_id_users_id_fk"
   FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE RESTRICT;
+ALTER TABLE "wheel_spins"
+  ADD CONSTRAINT "wheel_spins_source_ledger_id_ledger_id_fk"
+  FOREIGN KEY ("source_ledger_id") REFERENCES "ledger"("id") ON DELETE RESTRICT;
+ALTER TABLE "wheel_spin_commitments"
+  ADD CONSTRAINT "wheel_spin_commitments_user_id_users_id_fk"
+  FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE RESTRICT,
+  ADD CONSTRAINT "wheel_spin_commitments_used_spin_id_wheel_spins_id_fk"
+  FOREIGN KEY ("used_spin_id") REFERENCES "wheel_spins"("id") ON DELETE RESTRICT;
 ALTER TABLE "withdrawals"
   ADD CONSTRAINT "withdrawals_user_id_users_id_fk"
   FOREIGN KEY ("user_id") REFERENCES "users"("id") ON DELETE RESTRICT;

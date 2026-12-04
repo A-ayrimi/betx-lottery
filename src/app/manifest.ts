@@ -6,7 +6,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "BETX — Lucky Pool",
     short_name: "BETX",
     description:
-      "BETX lucky pool: tiered tickets, provably-fair draws verified by the BETX automated system, a free daily wheel and secure SPL-USDC withdrawals on Solana.",
+      "BETX lucky pool: tiered tickets, provably-fair draws verified by the BETX automated system, a welcome wheel with referral unlocks and secure SPL-USDC withdrawals on Solana.",
     id: "/en",
     start_url: "/en?utm_source=pwa",
     scope: "/",
@@ -25,7 +25,7 @@ export default function manifest(): MetadataRoute.Manifest {
     ],
     shortcuts: [
       { name: "Lucky pool", short_name: "Pool", url: "/en#pool", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
-      { name: "Daily wheel", short_name: "Wheel", url: "/en#wheel", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
+      { name: "Welcome wheel", short_name: "Wheel", url: "/en#wheel", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
       { name: "Wallet", short_name: "Wallet", url: "/en#wallet", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
     ],
   };

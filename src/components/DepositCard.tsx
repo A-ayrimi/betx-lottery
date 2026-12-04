@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useApp } from "./AppProvider";
 import { useWallet, walletErrorMessage } from "./WalletProvider";
 import { WalletList } from "./WalletConnect";
-import { formatNumber, money, usd } from "@/lib/format";
+import { formatNumber, money, usd, USD_LTR_PROPS } from "@/lib/format";
 import { useI18n } from "@/i18n/client";
 import { BalanceBadge } from "./BalanceBadge";
 import { Transaction } from "@solana/web3.js";
@@ -74,7 +74,7 @@ export function DepositCard() {
                 : "border-rule bg-black/25 text-white hover:border-mint/40"
             }`}
           >
-            {locale === "fa" ? usd(a, locale) : `$${n(a)}`}
+            {usd(a, locale)}
           </button>
         ))}
       </div>
@@ -155,6 +155,11 @@ function SolanaDeposit({
         setToast(`${d.wc.step_done} +${usd(r.amount, locale)}`);
         return;
       }
+      if (r?.ok && (r.status === "credit_deferred" || r.status === "credit_deferred_limit")) {
+        setPhase("confirm");
+        setToast((d.wallet.status as Record<string, string>)[r.status]);
+        return;
+      }
       if (r?.ok && (r.status === "failed" || r.status === "expired")) {
         setPhase("");
         setToast((d.wallet.status as Record<string, string>)[r.status] ?? r.status);
@@ -216,6 +221,13 @@ function SolanaDeposit({
     if (!r.ok) return setToast(r.error);
     setTxid("");
     await refresh();
+    if (!r.credited) {
+      setPendingId(r.depositId);
+      setLink(r.explorer);
+      setPhase("confirm");
+      setToast((d.wallet.status as Record<string, string>)[r.status] ?? d.wallet.status.confirmed);
+      return;
+    }
     setToast(`${d.wc.step_done} +${usd(r.amount, locale)}`);
   };
 

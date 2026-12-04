@@ -1,22 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { withdrawals } from "@/db/schema";
 import { requireAdminRole } from "@/lib/admin";
 import { assertLegacyPermission } from "@/lib/phase2Policy";
-import { processWithdrawal, UserError } from "@/lib/store";
+import { claimWithdrawalForBroadcast, processWithdrawal, UserError } from "@/lib/store";
 import {
   broadcast,
   buildSolanaUsdcPaymentTx,
+  getSolanaSignedTransactionSignature,
+  isSolanaBroadcastAuthorized,
   isValidSolanaAddress,
   isValidSolanaTxSignature,
   solanaExplorerTxUrl,
 } from "@/lib/solana";
 import { config, publicConfig } from "@/lib/config";
 import { handleError } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { sendMessage } from "@/lib/telegram";
 import { botStrings } from "@/i18n/bot";
 import { interpolate } from "@/i18n/config";
+import { parseJson, adminWithdrawalPaySchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -39,9 +43,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "paymentsDisabled" }, { status: 503 });
   }
   try {
-    const body = await req.json().catch(() => ({}));
-    const w = (await db.select().from(withdrawals).where(eq(withdrawals.id, Number(body.id))).limit(1))[0];
+    assertLiveDbMutationsAllowed();
+    const body = parseJson(adminWithdrawalPaySchema, await req.json().catch(() => ({})));
+    const w = (await db.select().from(withdrawals).where(eq(withdrawals.id, body.id)).limit(1))[0];
     if (!w) throw new UserError("wdNotFound", 404);
+
+    if (body.step === "reconcile") {
+      if (w.status !== "processing" || !w.txHash) throw new UserError("wdProcessed");
+      const { telegramId, locale } = await processWithdrawal(
+        w.id,
+        "paid",
+        w.txHash,
+        undefined,
+        auth.actor,
+      );
+      if (telegramId) {
+        await sendMessage(
+          telegramId,
+          interpolate(botStrings(locale).wdPaid, { amount: `$${Number(w.amount).toFixed(2)}` }) +
+            `\n<a href="${solanaExplorerTxUrl(w.txHash)}">Solscan</a>`,
+        );
+      }
+      return NextResponse.json({ ok: true, txid: w.txHash, explorer: solanaExplorerTxUrl(w.txHash) });
+    }
+
     if (w.status !== "pending") throw new UserError("wdProcessed");
 
     if (body.step === "build") {
@@ -51,18 +76,29 @@ export async function POST(req: NextRequest) {
         destinationAddress: w.address,
         amountUsd: Number(w.amount),
       });
-      await db.update(withdrawals).set({ expectedTxId: transaction.blockhash }).where(eq(withdrawals.id, w.id));
+      const updated = await db
+        .update(withdrawals)
+        .set({ expectedTxId: transaction.blockhash })
+        .where(and(eq(withdrawals.id, w.id), eq(withdrawals.status, "pending")))
+        .returning({ id: withdrawals.id });
+      if (!updated.length) throw new UserError("wdProcessed");
       return NextResponse.json({ ok: true, transaction });
     }
 
     if (body.step === "submit") {
       const signed = body.signedTransaction;
       if (!signed) throw new UserError("txMismatch");
+      if (!isSolanaBroadcastAuthorized()) throw new UserError("gatewayOff", 503);
+      const txid = getSolanaSignedTransactionSignature(signed);
+      if (!txid || !isValidSolanaTxSignature(txid)) throw new UserError("txMismatch");
+      if (!(await claimWithdrawalForBroadcast(w.id, txid, auth.actor))) {
+        throw new UserError("wdProcessed");
+      }
+
       const r = await broadcast(signed);
-      if (!r.ok || !r.txid || !isValidSolanaTxSignature(r.txid)) {
+      if (!r.ok || !r.txid || !isValidSolanaTxSignature(r.txid) || r.txid !== txid) {
         throw new UserError("broadcastFailed", 400, { reason: r.error ?? "Invalid transaction signature" });
       }
-      const txid = r.txid;
       const { telegramId, locale } = await processWithdrawal(w.id, "paid", txid, undefined, auth.actor);
       if (telegramId) {
         await sendMessage(

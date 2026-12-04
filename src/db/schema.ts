@@ -14,6 +14,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 export const ticketTiers = pgTable("ticket_tiers", {
   id: serial("id").primaryKey(),
@@ -129,6 +130,7 @@ export const tickets = pgTable("tickets", {
   tierId: integer("tier_id").notNull().default(1).references(() => ticketTiers.id, { onDelete: "restrict" }),
   amountUsd: numeric("amount_usd", { precision: 12, scale: 2 }).notNull().default("1"),
   ticketSerial: text("ticket_serial").notNull().unique(),
+  slotNumber: integer("slot_number").notNull(),
   username: text("username").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   walletAddress: text("wallet_address"),
@@ -141,7 +143,7 @@ export const tickets = pgTable("tickets", {
   kycLevelAtPurchase: text("kyc_level_at_purchase").notNull().default("0"),
   jurisdictionAtPurchase: text("jurisdiction_at_purchase"),
   termsVersion: text("terms_version"),
-});
+}, (t) => [uniqueIndex("tickets_round_slot_unique").on(t.roundId, t.slotNumber)]);
 
 export const drawCommitments = pgTable("draw_commitments", {
   id: serial("id").primaryKey(),
@@ -259,9 +261,40 @@ export const adminAuditLog = pgTable("admin_audit_log", {
 export const wheelSpins = pgTable("wheel_spins", {
   id: serial("id").primaryKey(),
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+  walletAddress: text("wallet_address"),
   prize: numeric("prize", { precision: 12, scale: 2 }).notNull(),
+  sectorIndex: integer("sector_index"),
+  spinType: text("spin_type"),
+  idempotencyKey: text("idempotency_key"),
+  sourceLedgerId: integer("source_ledger_id").references(() => ledger.id, { onDelete: "restrict" }),
+  serverSeed: text("server_seed"),
+  serverSeedHash: text("server_seed_hash"),
+  clientSeed: text("client_seed"),
+  spinNonce: text("spin_nonce"),
+  profitCentsAtSpin: integer("profit_cents_at_spin"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => [
+  uniqueIndex("wheel_spins_idempotency_key_unique").on(t.idempotencyKey),
+  uniqueIndex("wheel_spins_welcome_user_unique").on(t.userId).where(sql`${t.spinType} = 'welcome'`),
+  uniqueIndex("wheel_spins_referral_event_unique").on(t.sourceLedgerId).where(sql`${t.spinType} = 'referral'`),
+  uniqueIndex("wheel_spins_spin_nonce_unique").on(t.spinNonce),
+]);
+
+export const wheelSpinCommitments = pgTable("wheel_spin_commitments", {
+  id: serial("id").primaryKey(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+  nonce: text("nonce").notNull().unique(),
+  serverSeed: text("server_seed").notNull(),
+  serverSeedHash: text("server_seed_hash").notNull(),
+  clientSeed: text("client_seed"),
+  status: text("status").notNull().default("COMMITTED"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  usedSpinId: integer("used_spin_id").references(() => wheelSpins.id, { onDelete: "restrict" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  uniqueIndex("wheel_spin_commitments_used_spin_unique").on(t.usedSpinId).where(sql`${t.usedSpinId} IS NOT NULL`),
+  index("wheel_spin_commitments_user_status_idx").on(t.userId, t.status),
+]);
 
 export const deposits = pgTable("deposits", {
   id: serial("id").primaryKey(),

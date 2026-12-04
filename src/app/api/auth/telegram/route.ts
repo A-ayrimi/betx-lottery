@@ -4,8 +4,10 @@ import { verifyInitData, sendMessage } from "@/lib/telegram";
 import { upsertTelegramUser } from "@/lib/tgUser";
 import { setSession, UserError } from "@/lib/store";
 import { assertRegion, handleError, maintenanceBlocked } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { botStrings } from "@/i18n/bot";
 import { interpolate } from "@/i18n/config";
+import { parseJson, authTelegramSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -14,10 +16,11 @@ export async function POST(req: NextRequest) {
   const blocked = maintenanceBlocked();
   if (blocked) return blocked;
   try {
+    assertLiveDbMutationsAllowed();
     const country = await assertRegion();
     await limitByIp("tgauth", 20);
-    const { initData } = await req.json().catch(() => ({ initData: "" }));
-    const verified = verifyInitData(String(initData || ""));
+    const body = parseJson(authTelegramSchema, await req.json().catch(() => ({ initData: "" })));
+    const verified = verifyInitData(body.initData);
     if (!verified) throw new UserError("badSignature", 401);
     const ref = verified.startParam?.startsWith("ref_") ? verified.startParam.slice(4) : null;
     const { user, created, inviter } = await upsertTelegramUser(verified.user, ref, country);
