@@ -45,9 +45,9 @@ function loadDictionary(name) {
       target: ts.ScriptTarget.ES2022,
     },
   }).outputText;
-  const module = { exports: {} };
-  vm.runInNewContext(output, { module, exports: module.exports });
-  return module.exports[name];
+  const cjsModule = { exports: {} };
+  vm.runInNewContext(output, { module: cjsModule, exports: cjsModule.exports });
+  return cjsModule.exports[name];
 }
 
 function inspect(value, prefix = "", result = { leaves: new Map(), arrays: new Map() }) {

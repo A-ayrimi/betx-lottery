@@ -898,6 +898,7 @@ export const es: Dict = {
   },
   spotlight: {
     kicker: "ÚLTIMA VICTORIA VERIFICADA",
+    demoKicker: "ÚLTIMA VICTORIA EN MODO DEMO",
     title: "¡Podrías ser el próximo ganador afortunado!",
     subtitle: "Ronda {round} · {capacity} boletos · premio pagado del pozo completado",
     winner: "Cuenta ganadora",

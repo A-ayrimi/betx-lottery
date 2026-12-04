@@ -57,7 +57,9 @@ export function WinnerSpotlight() {
       <div className="guilloche pointer-events-none absolute inset-0 opacity-40" />
       <div className="relative mx-auto max-w-[1240px] px-4 py-12 sm:px-6 lg:py-14">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <p className="micro text-foil">{d.spotlight.kicker}</p>
+          <p className="micro text-foil">
+            {demo && locale === "fa" ? d.spotlight.demoKicker : d.spotlight.kicker}
+          </p>
           {demo ? (
             <span className="micro rounded-full border border-foil/40 bg-foil/10 px-3 py-1.5 font-bold text-foil">
               {d.spotlight.demoBadge}

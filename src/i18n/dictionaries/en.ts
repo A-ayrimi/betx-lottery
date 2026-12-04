@@ -896,6 +896,7 @@ loginForLink: "Sign in to generate your referral link",
   },
   spotlight: {
     kicker: "LATEST VERIFIED WIN",
+    demoKicker: "LATEST DEMO WIN",
     title: "You could be the next lucky winner!",
     subtitle: "Round {round} · {capacity} tickets · winner paid from the completed pool",
     winner: "Winner account",

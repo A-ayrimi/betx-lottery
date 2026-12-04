@@ -869,6 +869,7 @@ export const ar: Dict = {
   },
   spotlight: {
     kicker: "آخر فائز موثّق",
+    demoKicker: "آخر فائز في الوضع التجريبي",
     title: "قد تكون أنت الفائز المحظوظ التالي!",
     subtitle: "الجولة {round} · {capacity} تذكرة · الجائزة من المجمّع المكتمل",
     winner: "حساب الفائز",

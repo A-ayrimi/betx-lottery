@@ -384,13 +384,13 @@ export function Invite() {
 
               <div className="mt-8 flex flex-col gap-3">
                 <p className="text-sm text-mint/80">
-                  <strong>{t("invite.benefit1")}</strong> {t("invite.benefit1Body")}
+                  <strong>{d.invite.benefit1}</strong> {d.invite.benefit1Body}
                 </p>
                 <p className="text-sm text-mint/80">
-                  <strong>{t("invite.benefit2")}</strong> {t("invite.benefit2Body")}
+                  <strong>{d.invite.benefit2}</strong> {d.invite.benefit2Body}
                 </p>
                 <p className="text-sm text-mint/80">
-                  <strong>{t("invite.benefit3")}</strong> {t("invite.benefit3Body")}
+                  <strong>{d.invite.benefit3}</strong> {d.invite.benefit3Body}
                 </p>
               </div>
             </div>

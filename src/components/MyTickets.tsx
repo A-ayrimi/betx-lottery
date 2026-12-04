@@ -166,7 +166,26 @@ export function MyTickets() {
               {visible.map((ticket) => {
                 const settled = state?.winners?.find((winner) => winner.roundId === ticket.roundId);
                 const settledAt = settled?.drawnAt ?? ticket.createdAt;
-                const pending = ticket.status === "active" || ticket.status === "pending";
+                const rawPending = ticket.status === "active" || ticket.status === "pending";
+                const roundClosed = Boolean(settled) || (state?.round?.id != null && ticket.roundId !== state.round.id);
+                const pending = rawPending && !roundClosed;
+                const effectiveStatus =
+                  rawPending && settled
+                    ? settled.winningSerial
+                      ? settled.winningSerial === ticket.serial
+                        ? "won"
+                        : "lost"
+                      : "unresolved"
+                    : rawPending && roundClosed
+                      ? "unresolved"
+                      : ticket.status;
+                const displayTicket = effectiveStatus === ticket.status ? ticket : { ...ticket, status: effectiveStatus };
+                const statusText =
+                  effectiveStatus === "unresolved"
+                    ? locale === "fa"
+                      ? "نتیجه در دسترس نیست"
+                      : "Outcome unavailable"
+                    : statusLabel(displayTicket);
                 const target = ticketWindowTarget(
                   ticket.createdAt,
                   ticket.roundId === state?.round?.id ? state.round.closesAt : settledAt,
@@ -177,7 +196,7 @@ export function MyTickets() {
                       ticket={{
                         serial: ticket.serial,
                         roundId: ticket.roundId,
-                        status: ticket.status,
+                        status: effectiveStatus,
                         kind: ticket.kind,
                         createdAt: ticket.createdAt,
                         prize: ticket.prize,
@@ -188,7 +207,7 @@ export function MyTickets() {
 
                     <dl className="mt-4 grid gap-x-4 gap-y-2 text-[11px] sm:grid-cols-2">
                       <Meta label={d.myTickets.metaRound} value={formatPadded(ticket.roundId, locale)} />
-                      <Meta label={d.myTickets.metaStatus} value={statusLabel(ticket)} />
+                      <Meta label={d.myTickets.metaStatus} value={statusText} />
                       <Meta label={d.myTickets.metaPurchased} value={formatLtrDate(ticket.createdAt)} />
                       <Meta label={d.myTickets.metaDrawn} value={formatLtrDate(settledAt)} />
                       <Meta label={d.myTickets.metaPayout} value={usd(ticket.prize, locale)} money />

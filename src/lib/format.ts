@@ -5,13 +5,32 @@ export const LTR_ISOLATE: React.CSSProperties = {
   unicodeBidi: "isolate",
 };
 
+const LOCALIZED_DIGITS: Partial<Record<Locale, string[]>> = {
+  fa: ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"],
+  ar: ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"],
+};
+
+function localize(value: string, locale: Locale) {
+  const digits = LOCALIZED_DIGITS[locale];
+  if (!digits) return value;
+  const localized = value.replace(/[0-9]/g, (digit) => digits[Number(digit)]);
+  if (locale === "fa") return localized.replace(/,/g, "٬").replace(/\./g, "٫").replace(/%/g, "٪");
+  if (locale === "ar") return localized.replace(/,/g, "٬").replace(/\./g, "٫").replace(/%/g, "٪");
+  return localized;
+}
+
 export function formatNumber(
   value: number | string,
-  _locale: Locale,
+  locale: Locale,
   options?: Intl.NumberFormatOptions,
 ) {
+  const safeLocale: Locale = isLocale(locale) ? locale : "en";
   const resolved: Intl.NumberFormatOptions = options ?? {};
-  return new Intl.NumberFormat("en-US", resolved).format(Number(value));
+  const formatted =
+    safeLocale === "fa" || safeLocale === "ar"
+      ? new Intl.NumberFormat("en-US", resolved).format(Number(value))
+      : new Intl.NumberFormat(intlTags[safeLocale], resolved).format(Number(value));
+  return localize(formatted, safeLocale);
 }
 
 export const formatPadded = (value: number, locale: Locale, width = 2) =>
@@ -20,24 +39,18 @@ export const formatPadded = (value: number, locale: Locale, width = 2) =>
 export const formatPercent = (ratio: number, locale: Locale, options?: Intl.NumberFormatOptions) =>
   formatNumber(ratio, locale, { style: "percent", maximumFractionDigits: 0, ...options });
 
-export const money = (n: number | string, _locale?: Locale) => {
-  const value = Number(n);
-  if (!Number.isFinite(value)) return "0.00";
-  const abs = Math.abs(value).toLocaleString("en-US", {
+/** Base amount formatting always uses Latin digits; usd() localizes display. */
+export const money = (n: number | string, _locale?: Locale) =>
+  Number(n).toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
-  return Object.is(value, -0) || value < 0 ? `-${abs}` : abs;
-};
 
-export function usd(n: number | string, _locale: Locale) {
-  const value = Number(n);
-  if (!Number.isFinite(value)) return "$0.00";
-  const abs = Math.abs(value).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-  return Object.is(value, -0) || value < 0 ? `-$${abs}` : `$${abs}`;
+export function usd(n: number | string, locale: Locale) {
+  const amount = locale === "fa"
+    ? formatNumber(n, "fa", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : money(n, locale);
+  return locale === "fa" ? `${amount} دلار` : `$${amount}`;
 }
 
 export function signedUsd(n: number | string, locale: Locale) {

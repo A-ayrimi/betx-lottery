@@ -898,6 +898,7 @@ export const tr: Dict = {
   },
   spotlight: {
     kicker: "SON DOĞRULANMIŞ KAZANAN",
+    demoKicker: "DEMO ORTAMINDA SON KAZANAN",
     title: "Bir sonraki şanslı kazanan siz olabilirsiniz!",
     subtitle: "Tur {round} · {capacity} bilet · ödül tamamlanan havuzdan ödendi",
     winner: "Kazanan hesap",

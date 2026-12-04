@@ -23,7 +23,7 @@ export function buildReferralUrl({ code, botUsername, canonicalOrigin, origin }:
   if (process.env.NODE_ENV === "production") {
     const validOrigin = typeof canonicalOrigin === "string" && canonicalOrigin && canonicalOrigin !== "example.invalid" && canonicalOrigin.startsWith("https://");
     if (!validOrigin) return ""; // Explicitly unavailable — do not construct a misleading URL
-    return `${canonicalOrigin.replace(/\/+$/, "")}/ref=${clean}`;
+    return `${canonicalOrigin.replace(/\/+$/, "")}/?ref=${clean}`;
   }
 
   // Development: may use browser origin
