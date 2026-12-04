@@ -13,6 +13,7 @@ import {
   isValidSolanaAddress,
   isValidSolanaTxSignature,
   solanaExplorerTxUrl,
+  verifySolanaTxStatus,
 } from "@/lib/solana";
 import { config, publicConfig } from "@/lib/config";
 import { handleError } from "@/lib/api";
@@ -50,6 +51,16 @@ export async function POST(req: NextRequest) {
 
     if (body.step === "reconcile") {
       if (w.status !== "processing" || !w.txHash) throw new UserError("wdProcessed");
+      const chainStatus = await verifySolanaTxStatus(w.txHash);
+      if (chainStatus === "pending") {
+        return NextResponse.json(
+          { ok: true, status: "processing", pending: true, txid: w.txHash, explorer: solanaExplorerTxUrl(w.txHash) },
+          { status: 202 },
+        );
+      }
+      if (chainStatus === "failed") {
+        throw new UserError("broadcastFailed", 400, { reason: "On-chain transaction failed" });
+      }
       const { telegramId, locale } = await processWithdrawal(
         w.id,
         "paid",

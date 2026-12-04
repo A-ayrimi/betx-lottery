@@ -487,6 +487,21 @@ export async function broadcastSolanaSignedTransaction(
   }
 }
 
+export async function verifySolanaTxStatus(
+  txHash: string,
+): Promise<"confirmed" | "failed" | "pending"> {
+  if (!isValidSolanaTxSignature(txHash)) return "failed";
+  const conn = getSolanaConnection();
+  const res = await conn.getSignatureStatus(txHash, { searchTransactionHistory: true });
+  const status = res?.value;
+  if (!status) return "pending";
+  if (status.err) return "failed";
+  if (status.confirmationStatus === "confirmed" || status.confirmationStatus === "finalized") {
+    return "confirmed";
+  }
+  return "pending";
+}
+
 export function solanaExplorerTxUrl(txid: string): string {
   const { cluster } = getSolanaConfig();
   const base = `https://solscan.io/tx/${encodeURIComponent(txid)}`;
