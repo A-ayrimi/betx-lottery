@@ -6,7 +6,7 @@ import { VaultCandleChart } from "./VaultCandleChart";
 
 export function TreasuryOverview() {
   return (
-    <div>
+    <div className="min-w-0 overflow-x-hidden">
       <PlatformPageHeading title="treasury" />
       <VaultCandleChart includeOnchainTreasury={false} />
       <TransparencyPanel />
