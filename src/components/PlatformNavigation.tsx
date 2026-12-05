@@ -100,7 +100,7 @@ export function PlatformSidebar() {
 
       <div className={`mt-4 w-full border-t border-rule/70 pt-4 ${collapsed ? "flex flex-col items-center gap-3" : ""}`}>
         <div className={collapsed ? "" : "mb-3"}>
-          <LanguageSwitcher />
+          <LanguageSwitcher direction="up" />
         </div>
         {collapsed ? (
           user ? (

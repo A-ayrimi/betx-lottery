@@ -23,8 +23,13 @@ import { PurchaseReceipt } from "./TicketDetails";
 const ISOLATE = { unicodeBidi: "isolate" } as const;
 
 export function Toasts() {
-  const { toast, draw, setDraw, lastPurchase, clearLastPurchase } = useApp();
+  const { toast, draw, setDraw, lastPurchase, clearLastPurchase, state } = useApp();
   const { dir } = useI18n();
+  const showDraw = Boolean(
+    draw &&
+      state?.round?.id != null &&
+      (draw.roundId === state.round.id || draw.roundId === state.round.id - 1),
+  );
 
   return (
     <>
@@ -46,7 +51,7 @@ export function Toasts() {
       </AnimatePresence>
 
       <AnimatePresence>
-        {draw ? (
+        {showDraw && draw ? (
           <motion.div
             className="fixed inset-0 z-[90] flex items-center justify-center overflow-hidden bg-[#04100c]/85 px-4 py-4 backdrop-blur-md"
             initial={{ opacity: 0 }}
@@ -92,7 +97,13 @@ function DrawReveal({ draw, onClose }: { draw: DrawResult; onClose: () => void }
   );
   const [elapsed, setElapsed] = useState(0);
   const [done, setDone] = useState(false);
-  const [started, setStarted] = useState(false);
+  const [started, setStarted] = useState(true);
+  const [spinDurationMs] = useState(() => 18000 + Math.floor(Math.random() * 14000));
+  const columns = useMemo(() => {
+    const cols: string[][] = [[], [], []];
+    serials.forEach((s, i) => cols[i % 3].push(s));
+    return cols;
+  }, [serials]);
   const proofFingerprint = JSON.stringify([draw.roundId, draw.seedHash, draw.serverSeed, serials, draw.winningSerial]);
   const [verifiedProof, setVerifiedProof] = useState<{ fingerprint: string; valid: boolean } | null>(null);
   const proofStatus = draw.demo
@@ -132,9 +143,9 @@ function DrawReveal({ draw, onClose }: { draw: DrawResult; onClose: () => void }
     let frame = 0;
     const startedAt = performance.now();
     const tick = (now: number) => {
-      const value = Math.min(DRAW_STAGE_MS, now - startedAt);
+      const value = Math.min(spinDurationMs, now - startedAt);
       setElapsed(value);
-      if (value >= DRAW_STAGE_MS) {
+      if (value >= spinDurationMs) {
         setDone(true);
         return;
       }
@@ -194,7 +205,7 @@ function DrawReveal({ draw, onClose }: { draw: DrawResult; onClose: () => void }
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, scale: 0.97 }}
       transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-      className={`relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border bg-[#0b1512] p-8 text-center ${
+      className={`relative max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border bg-[#0b1512] p-4 sm:p-6 text-center ${
         done && draw.youWon ? "border-foil/70 shadow-[0_0_80px_-10px_rgba(233,196,106,0.55)]" : "border-foil/40"
       }`}
       role="dialog"
@@ -203,7 +214,7 @@ function DrawReveal({ draw, onClose }: { draw: DrawResult; onClose: () => void }
     >
       <div className="guilloche pointer-events-none absolute inset-0 opacity-70" />
       <div className="relative">
-        <div className="sticky top-0 z-20 -mx-8 -mt-8 mb-5 flex items-center justify-between gap-3 border-b border-rule/60 bg-[#0b1512]/95 px-8 py-3 text-start backdrop-blur">
+        <div className="-mx-4 -mt-4 mb-4 flex items-center justify-between gap-3 border-b border-rule/60 bg-[#0b1512]/95 px-4 py-3 text-start sm:-mx-6 sm:-mt-6 sm:px-6">
           <p className="micro min-w-0 text-foil">{d.draw.kicker}</p>
           <button
             type="button"
@@ -244,10 +255,10 @@ function DrawReveal({ draw, onClose }: { draw: DrawResult; onClose: () => void }
           <div className="mt-4 rounded-xl border border-red-400/40 bg-red-950/20 px-4 py-3 text-start" role="alert">
             <p className="text-sm font-bold text-red-200">{d.draw.proofFailed}</p>
             <a href={href(`/verify/${draw.roundId}`)} className="mt-2 inline-block text-[12px] text-neon-2 hover:underline">
-              {d.board.verify}
+              {draw.demo ? d.board.verifyDemo : d.board.verify}
             </a>
           </div>
-        ) : !started ? (
+        ) : !done ? (
           <div className="mt-4 space-y-3 text-start">
             <p className={`rounded-xl border px-4 py-3 text-sm ${draw.demo ? "border-foil/30 bg-foil/[0.06] text-foil" : "border-neon/30 bg-neon/[0.05] text-neon-2"}`}>
               {draw.demo ? d.draw.demoNotice : d.draw.proofVerified}
@@ -266,21 +277,38 @@ function DrawReveal({ draw, onClose }: { draw: DrawResult; onClose: () => void }
             ) : null}
             <div className="rounded-xl border border-rule bg-black/25 px-4 py-3">
               <p className="micro text-mint">{t(d.draw.ticketList, { n: n(serials.length) })}</p>
-              <div className="mt-2 grid max-h-28 grid-cols-2 gap-1.5 overflow-y-auto sm:grid-cols-3">
-                {serials.map((serial) => (
-                  <span
-                    key={serial}
-                    dir="ltr"
-                    style={ISOLATE}
-                    className={`truncate rounded-md border px-2 py-1 text-center font-mono text-[10px] ${
-                      done && serial === draw.winningSerial
-                        ? "border-foil bg-foil/15 text-foil"
-                        : "border-rule text-mint"
-                    }`}
-                  >
-                    {serial}
-                  </span>
-                ))}
+              <div style={{ perspective: "900px" }} className="mt-2 overflow-hidden rounded-xl border border-foil/30 bg-[#040d09]/90 p-2 shadow-inner">
+                <div style={{ transform: "rotateX(16deg)", transformStyle: "preserve-3d" }} className="grid max-h-36 grid-cols-3 gap-1.5 overflow-hidden">
+                {columns.map((col, colIdx) => {
+                  const animClass =
+                    started && !done
+                      ? colIdx === 1
+                        ? "animate-reel-down"
+                        : "animate-reel-up"
+                      : "";
+                  const items = started && !done ? [...col, ...col] : col;
+                  return (
+                    <div key={colIdx} className="overflow-hidden">
+                      <div className={`flex flex-col gap-1.5 ${animClass}`}>
+                        {items.map((serial, idx) => (
+                          <span
+                            key={`${colIdx}-${serial}-${idx}`}
+                            dir="ltr"
+                            style={ISOLATE}
+                            className={`truncate rounded-md border px-2 py-1 text-center font-mono text-[10px] ${
+                              done && serial === draw.winningSerial
+                                ? "border-foil bg-foil/15 text-foil"
+                                : "border-rule text-mint"
+                            }`}
+                          >
+                            {serial}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+                </div>
               </div>
             </div>
             <button
@@ -341,18 +369,14 @@ function DrawReveal({ draw, onClose }: { draw: DrawResult; onClose: () => void }
                 </p>
               ) : null}
 
-              <div className="mt-6 grid grid-cols-2 gap-3 text-start">
-                <div className="panel rounded-xl p-4">
+              <div className="mt-6 grid grid-cols-1 gap-3 text-center">
+                <div className="panel rounded-xl border border-foil/35 p-4">
                   <p className="micro text-mint">{d.pool.prize}</p>
-                  <p dir="ltr" style={ISOLATE} className="font-display tnum mt-1 text-start text-2xl text-white">{usd(draw.prize, locale)}</p>
+                  <p dir="ltr" style={ISOLATE} className="font-display tnum mt-1 text-center text-2xl text-foil">{usd(draw.prize, locale)}</p>
                 </div>
-                <div className="panel rounded-xl p-4">
-                  <p className="micro text-mint">{d.ui.houseEdge}</p>
-                  <p dir="ltr" style={ISOLATE} className="font-display tnum mt-1 text-start text-2xl text-foil">{usd(draw.adminGrossRevenue, locale)}</p>
-                </div>
-                <div className="panel col-span-2 rounded-xl p-4">
+                <div className="panel rounded-xl p-3">
                   <p className="micro text-mint">{d.draw.winningTicket}</p>
-                  <div className="mt-1 text-start text-white">
+                  <div className="mt-1 flex justify-center text-white">
                     <SerialSlot value={draw.winningSerial} pending={false} />
                   </div>
                 </div>
@@ -362,7 +386,7 @@ function DrawReveal({ draw, onClose }: { draw: DrawResult; onClose: () => void }
                 {d.draw.close}
               </button>
               <a href={href(`/verify/${draw.roundId}`)} className="mt-3 inline-block text-[12px] text-neon-2 hover:underline">
-                {d.board.verify}
+                {draw.demo ? d.board.verifyDemo : d.board.verify}
               </a>
             </motion.div>
           ) : null}

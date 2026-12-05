@@ -22,7 +22,7 @@ export const DEMO_TREASURY_ADDRESS = "SOL_DEMO_TREASURY_9999";
 export const DEMO_SESSION_KEY = "betx_demo_session_v1";
 export const DEMO_DRAW_PROOF_KEY = "betx_demo_draw_proof_v1";
 export const DEMO_DRAW_SEED = "DEMO-ONLY-SEED-v1";
-export const DEMO_STARTING_BALANCE = 1000;
+export const DEMO_STARTING_BALANCE = 10000;
 
 export function demoVaultFloor(vault: AppState["vault"]): number {
   return roundMoney(Math.max(0, vault.vaultFloor ?? vault.initialCapital));
@@ -677,6 +677,7 @@ export function buyDemoTickets(
     user: user.username,
     amount: cost,
     roundId: round.id,
+    ticketCount: take,
     at: createdAt,
   };
   const nextRound: NonNullable<AppState["round"]> = {

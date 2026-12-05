@@ -472,6 +472,7 @@ export const ar: Dict = {
     recentKicker: "RECENT DRAWS",
     recentTitle: "أحدث الفائزين",
     verify: "تحقق من النزاهة ↗",
+    verifyDemo: "عرض النتيجة المحاكاة (الوضع التجريبي) ↗",
     noDraws: "لا يوجد فائزون موثقون بعد؛ سيظهرون عند اكتمال جولة من {capacity} تذكرة واجتيازها التحقق الآلي من BETX.",
     historyKicker: "سجل شفاف · مباشر",
     historyTitle: "كل سحب، موثّق",

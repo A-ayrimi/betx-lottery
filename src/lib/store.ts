@@ -1,4 +1,4 @@
-﻿import { cookies } from "next/headers";
+import { cookies } from "next/headers";
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, isNotNull, like, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
@@ -1472,7 +1472,6 @@ export async function autoDrawExpiredRounds(triggerUserId = 0): Promise<DrawOutc
     .from(rounds)
     .where(and(
       inArray(rounds.status, [ROUND_STATUSES.OPEN, ROUND_STATUSES.FULL, "open", "full"]),
-      eq(rounds.sold, rounds.capacity),
       isNotNull(rounds.closesAt),
       lt(rounds.closesAt, new Date()),
     ))
@@ -1480,6 +1479,15 @@ export async function autoDrawExpiredRounds(triggerUserId = 0): Promise<DrawOutc
   const outcomes: DrawOutcome[] = [];
   for (const r of open) {
     if (!r.serverSeed || !r.seedHash) continue;
+    const buyerRows = await db
+      .select({ count: sql<number>`count(distinct ${tickets.userId})::int` })
+      .from(tickets)
+      .where(eq(tickets.roundId, r.id));
+    const uniqueBuyers = Number(buyerRows[0]?.count ?? 0);
+    if (uniqueBuyers <= 1) {
+      await refundRound(r.id);
+      continue;
+    }
     const outcome = await db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${tierLockKey(r.tierId ?? 1)})`);
       return drawRound(tx, r.id, triggerUserId);
@@ -2366,6 +2374,28 @@ export async function getState(tierSelector?: string | number) {
     ))
     .orderBy(desc(ledger.id))
     .limit(10);
+  const buyReferences = [
+    ...new Set(
+      recent
+        .filter(({ entry }) => entry.type === "ticket_buy" && typeof entry.reference === "string" && entry.reference.length > 0)
+        .map(({ entry }) => entry.reference as string),
+    ),
+  ];
+  const ticketCountRows = buyReferences.length
+    ? await db
+        .select({
+          ref: tickets.transactionSignature,
+          count: sql<number>`count(distinct ${tickets.id})::int`,
+        })
+        .from(tickets)
+        .where(inArray(tickets.transactionSignature, buyReferences))
+        .groupBy(tickets.transactionSignature)
+    : [];
+  const ticketCountsByRef = new Map<string, number>(
+    ticketCountRows
+      .filter((row): row is { ref: string; count: number } => typeof row.ref === "string" && row.count > 0)
+      .map((row) => [row.ref, row.count]),
+  );
   // privacy: never expose full usernames of other players in the public feed
   const mask = (u: string | null) => (u ? (u.length <= 3 ? u[0] + "**" : u.slice(0, 3) + "***") : "Unknown User");
 
@@ -2640,6 +2670,9 @@ export async function getState(tierSelector?: string | number) {
       amount: Math.abs(Number(r.amount)),
       at: new Date(r.createdAt).toISOString(),
       roundId: r.roundId,
+      ...(r.type === "ticket_buy" && r.reference && ticketCountsByRef.has(r.reference)
+        ? { ticketCount: ticketCountsByRef.get(r.reference) }
+        : {}),
     })),
     user,
   };

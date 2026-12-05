@@ -7,6 +7,7 @@ export interface ActivityItem {
   amount: number;
   at: string;
   roundId?: number | null;
+  ticketCount?: number;
 }
 
 export type AppState = Omit<Awaited<ReturnType<typeof getState>>, "activity"> & {

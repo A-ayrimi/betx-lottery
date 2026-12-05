@@ -106,9 +106,14 @@ export default async function VerifyPage({ params }: PageProps<"/[locale]/verify
   return (
     <I18nProvider locale={locale} dict={getDictionary(locale)}>
       <main dir={dirOf(locale)} lang={locale} className="mx-auto min-h-screen max-w-3xl px-4 py-12 text-start sm:px-6">
-        <Link href={home} className="focus-ring inline-block rounded-lg">
-          <Logo />
-        </Link>
+        <div className="flex items-center justify-between gap-4">
+          <Link href={home} className="focus-ring inline-block rounded-lg">
+            <Logo />
+          </Link>
+          <Link href={home} className="focus-ring text-sm text-mint hover:text-white">
+            {getDictionary(locale).pwa.installBack}
+          </Link>
+        </div>
         <p className="micro mt-10 text-neon-2">{`${v.round} ${formatNumber(Number.isInteger(id) ? id : 0, locale)}`}</p>
         <h1 className="mt-3 text-3xl font-black text-white">{v.title}</h1>
         <div className="panel mt-8 rounded-2xl p-6">

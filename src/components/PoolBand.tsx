@@ -669,7 +669,9 @@ export function PoolBand() {
                     <span className={a.type === "prize" ? "text-foil" : "text-mint"}>
                       {a.type === "prize"
                           ? t(d.activity.won, { user: a.user, amount: formatCurrency(a.amount, locale) })
-                        : t(d.activity.bought, { user: a.user, n: n(a.amount) })}
+                        : typeof a.ticketCount === "number" && Number.isSafeInteger(a.ticketCount) && a.ticketCount > 0
+                          ? t(d.activity.bought, { user: a.user, n: n(a.ticketCount) })
+                          : `${a.user} · ${formatCurrency(a.amount, locale)}`}
                     </span>
                     <span className="shrink-0 text-[11px] text-mint/60">{ago(a.at)}</span>
                   </li>
@@ -682,8 +684,36 @@ export function PoolBand() {
       </div>
       <div className="h-px w-full bg-[linear-gradient(90deg,transparent,rgba(233,196,106,0.55),transparent)]" />
       {inspectTicket ? <TicketDetailModal ticket={inspectTicket} onClose={() => setInspectTicket(null)} /> : null}
+      {selectionSummary.selectedCount > 0 && !confirmPurchase ? (
+        <div
+          role="region"
+          aria-label={d.pool.confirmTitle}
+          className="fixed inset-x-3 bottom-20 z-30 mx-auto flex max-w-xl items-center justify-between gap-3 rounded-2xl border border-neon/40 bg-[#050f0a]/95 px-4 py-3 shadow-2xl backdrop-blur-md lg:bottom-6"
+        >
+          <button
+            type="button"
+            disabled={busy}
+            onClick={clearSelection}
+            className="focus-ring rounded-xl border border-rule px-3 py-2 text-xs font-bold text-mint disabled:opacity-50"
+          >
+            {d.pool.clearSelection}
+          </button>
+          <button
+            type="button"
+            disabled={busy || remaining < activeTicketQuantity || paused || !selectionSummary.canContinue}
+            aria-busy={busy}
+            onClick={(e) => purchaseSelected(e.currentTarget)}
+            className="focus-ring btn-foil min-h-11 flex-1 rounded-xl px-4 py-2 text-sm font-bold disabled:opacity-50"
+          >
+            {t(d.pool.purchaseSelected, {
+              n: n(selectionSummary.selectedCount),
+              amount: formatCurrency(selectionSummary.total, locale),
+            })}
+          </button>
+        </div>
+      ) : null}
       {confirmPurchase ? (
-        <div className="fixed inset-0 z-[130] grid place-items-center bg-black/70 px-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="purchase-confirm-title">
+        <div className="fixed inset-0 z-[130] flex items-start justify-center overflow-y-auto bg-black/70 px-4 py-6 sm:py-10 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="purchase-confirm-title">
           <div className="panel w-full max-w-lg rounded-3xl p-6 sm:p-7">
             <p className="micro text-neon-2">{d.pool.buyHere}</p>
             <h3 id="purchase-confirm-title" className="mt-2 text-2xl font-black text-white">{d.pool.confirmTitle}</h3>

@@ -21,7 +21,7 @@ function switchLocale(l: Locale, persistAccount: boolean) {
   window.location.assign(new URL(`/${l}${rest}${search}${hash}`, origin).toString());
 }
 
-export function LanguageSwitcher() {
+export function LanguageSwitcher({ direction = "down" }: { direction?: "up" | "down" } = {}) {
   const { locale, d } = useI18n();
   const { demoEnabled } = useApp();
   const [open, setOpen] = useState(false);
@@ -54,7 +54,9 @@ export function LanguageSwitcher() {
       {open ? (
         <ul
           role="listbox"
-          className="panel absolute end-0 top-[calc(100%+8px)] z-[60] min-w-[160px] overflow-hidden rounded-xl py-1 shadow-2xl"
+          className={`panel absolute end-0 z-[60] min-w-[160px] overflow-hidden rounded-xl py-1 shadow-2xl ${
+            direction === "up" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
+          }`}
         >
           {locales.map((l) => (
             <li key={l}>

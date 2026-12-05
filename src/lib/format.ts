@@ -42,13 +42,13 @@ export const formatPercent = (ratio: number, locale: Locale, options?: Intl.Numb
 /** Base amount formatting always uses Latin digits; usd() localizes display. */
 export const money = (n: number | string, _locale?: Locale) =>
   Number(n).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
+    minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   });
 
 export function usd(n: number | string, locale: Locale) {
   const amount = locale === "fa"
-    ? formatNumber(n, "fa", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    ? formatNumber(n, "fa", { minimumFractionDigits: 0, maximumFractionDigits: 2 })
     : money(n, locale);
   return locale === "fa" ? `${amount} دلار` : `$${amount}`;
 }

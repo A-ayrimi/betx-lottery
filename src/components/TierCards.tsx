@@ -2,6 +2,7 @@
 
 import type { CSSProperties } from "react";
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { useApp } from "./AppProvider";
 import { useI18n } from "@/i18n/client";
 import { formatCurrency, formatPercent } from "@/lib/format";
@@ -135,7 +136,8 @@ function progressFromRound(
 
 export function TierCards({ onSelectTier }: { onSelectTier?: (code: string) => void } = {}) {
   const { state, dataModeReady, isDemoSession, isPreview, selectedTierCode, setSelectedTierCode, setToast } = useApp();
-  const { d, t, n, locale } = useI18n();
+  const { d, t, n, locale, href } = useI18n();
+  const router = useRouter();
   const tiers = state?.tiers ?? EMPTY_TIERS;
   const [progressStatus, setProgressStatus] = useState<ProgressStatus>("loading");
   const [progress, setProgress] = useState<Record<string, TierProgress>>({});
@@ -217,6 +219,14 @@ export function TierCards({ onSelectTier }: { onSelectTier?: (code: string) => v
 
   return (
     <section id="tiers" className="mx-auto max-w-7xl px-4 py-12 sm:px-6 sm:py-14 lg:px-8" aria-labelledby="tiers-title">
+      <button
+        type="button"
+        onClick={() => (window.history.length > 1 ? router.back() : router.push(href("/")))}
+        className="focus-ring mb-4 inline-flex items-center gap-1.5 text-xs text-neon-2 underline-offset-4 hover:underline"
+      >
+        <span>←</span>
+        <span>{d.compliance.back}</span>
+      </button>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <p className="micro text-neon-2">{c.kicker}</p>
         <span

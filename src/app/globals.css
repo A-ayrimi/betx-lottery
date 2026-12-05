@@ -251,7 +251,76 @@ html[dir="ltr"] .font-black {
   background: rgba(255, 255, 255, 0.4);
   color: #111827;
 }
-.signature-ticket-status--sold,
+.signature-ticket-card[data-slot-state="sold"] {
+  opacity: 0.62;
+  filter: grayscale(0.45);
+  transition: opacity 180ms ease, filter 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+.signature-ticket-card[data-slot-state="sold"]:hover,
+.signature-ticket-card[data-slot-state="sold"]:focus-visible {
+  opacity: 1;
+  filter: none;
+  transform: translateY(-4px) scale(1.03);
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(251, 113, 133, 0.48);
+  z-index: 10;
+}
+.signature-ticket-card[data-slot-state="sold"]:hover .signature-ticket-owner,
+.signature-ticket-card[data-slot-state="sold"]:focus-visible .signature-ticket-owner {
+  color: #ffffff;
+}
+@keyframes status-beacon-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.signature-ticket-status--open,
+.signature-ticket-status--sold {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.signature-ticket-status--open::before,
+.signature-ticket-status--sold::before {
+  content: "";
+  position: absolute;
+  inset: -120%;
+  z-index: -1;
+  animation: status-beacon-spin 3.2s linear infinite;
+}
+
+.signature-ticket-status--open::before {
+  background: conic-gradient(from 0deg, transparent 0deg 260deg, rgba(16, 185, 129, 0.85) 310deg, transparent 360deg);
+}
+
+.signature-ticket-status--sold::before {
+  background: conic-gradient(from 0deg, transparent 0deg 260deg, rgba(251, 113, 133, 0.9) 310deg, transparent 360deg);
+}
+
+.signature-ticket-status--open::after,
+.signature-ticket-status--sold::after {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  border-radius: inherit;
+  z-index: -1;
+}
+
+.signature-ticket-status--open::after {
+  background: rgba(6, 78, 59, 0.88);
+}
+
+.signature-ticket-status--sold::after {
+  background: rgba(136, 19, 55, 0.88);
+}
+
+.signature-ticket-status--sold {
+  border-color: rgba(251, 113, 133, 0.55);
+  background: rgba(225, 29, 72, 0.22);
+  color: #fecdd3;
+  box-shadow: 0 0 12px -2px rgba(244, 63, 94, 0.45);
+}
 .signature-ticket-status--lost,
 .signature-ticket-status--refunded {
   border-color: rgba(148, 163, 184, 0.22);
@@ -262,6 +331,20 @@ html[dir="ltr"] .font-black {
   border-color: rgba(148, 163, 184, 0.18);
   background: rgba(15, 23, 42, 0.72);
   color: #a7b2c0;
+}
+@keyframes draw-reel-up {
+  0% { transform: translateY(0); }
+  100% { transform: translateY(-50%); }
+}
+@keyframes draw-reel-down {
+  0% { transform: translateY(-50%); }
+  100% { transform: translateY(0); }
+}
+.animate-reel-up {
+  animation: draw-reel-up 2.4s linear infinite;
+}
+.animate-reel-down {
+  animation: draw-reel-down 2.4s linear infinite;
 }
 .signature-ticket-selected-mark {
   animation: signature-ticket-confirm 180ms ease-out both;

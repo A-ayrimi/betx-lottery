@@ -39,6 +39,31 @@ type LiveTicket = {
   seedHash: string | null;
 };
 
+async function copyTextSafely(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below for iframe / restricted clipboard contexts
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 function ticketCardStatus(status?: string): SignatureTicketStatus {
   switch (status) {
     case "available":
@@ -63,7 +88,7 @@ function useCopySerial() {
 
   const copy = async (serial: string) => {
     try {
-      await navigator.clipboard.writeText(serial);
+      if (!(await copyTextSafely(serial))) return;
       setCopied(serial);
       setToast(d.ticket.copied);
     } catch {
@@ -131,14 +156,14 @@ export function TicketDetailModal({ ticket, onClose }: { ticket: TicketView; onC
 
   return (
     <div
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-[#04100c]/85 px-4 py-8 backdrop-blur-md"
+      className="fixed inset-0 z-[110] flex items-start justify-center overflow-y-auto bg-[#04100c]/85 px-4 py-6 backdrop-blur-md sm:items-center sm:py-8"
       role="dialog"
       aria-modal="true"
       aria-label={`${d.ticket.title} ${view.serial}`}
       onClick={onClose}
     >
       <div
-        className="panel relative w-full max-w-md rounded-2xl border border-foil/35 p-6"
+        className="panel relative max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-foil/35 p-6"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
@@ -240,7 +265,7 @@ export function TicketPublicCopy({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(serial);
+      if (!(await copyTextSafely(serial))) return;
       setState("copied");
     } catch {
       setState("failed");
@@ -328,14 +353,14 @@ export function PurchaseReceipt({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-[#04100c]/85 px-4 py-8 backdrop-blur-md"
+      className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-[#04100c]/85 px-4 py-6 backdrop-blur-md sm:items-center sm:py-8"
       role="dialog"
       aria-modal="true"
       aria-label={d.ticket.purchaseTitle}
       onClick={onClose}
     >
       <div
-        className="panel relative w-full max-w-lg rounded-2xl border border-neon/35 p-6"
+        className="panel relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-neon/35 p-6"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">

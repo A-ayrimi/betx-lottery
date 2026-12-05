@@ -7,6 +7,7 @@ import { InstallBanner } from "./InstallPrompt";
 import { MaintenanceBanner } from "./MaintenanceBanner";
 import { MobileBottomNavigation, PlatformSidebar } from "./PlatformNavigation";
 import { SiteFooter } from "./Sections";
+import { ScrollToTop } from "./ScrollToTop";
 import { Toasts } from "./Toasts";
 import { useI18n } from "@/i18n/client";
 
@@ -40,7 +41,7 @@ export function PlatformShell({
             <MaintenanceBanner enabled={maintenance} message={d.ui.maintenanceBanner} />
             <Header />
           </div>
-          <main id="main-content" tabIndex={-1} className="min-w-0 outline-none">
+          <main id="main-content" tabIndex={-1} className="min-w-0 scroll-mt-24 pt-2 outline-none">
             {children}
           </main>
           <SiteFooter year={year} />
