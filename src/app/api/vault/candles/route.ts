@@ -6,12 +6,12 @@ import { shouldUseDevPreviewFallback } from "@/lib/rateLimitFailOpen";
 
 export const dynamic = "force-dynamic";
 
-const VAULT_TF = ["round", "24h", "30d"] as const;
+const VAULT_TF = ["5m"] as const;
 
 /** Public, aggregated vault candles (no player data is exposed). */
 export async function GET(req: NextRequest) {
-  const raw = req.nextUrl.searchParams.get("tf") ?? "24h";
-  const tf: VaultTf = (VAULT_TF as readonly string[]).includes(raw) ? (raw as VaultTf) : "24h";
+  const raw = req.nextUrl.searchParams.get("tf") ?? "5m";
+  const tf: VaultTf = (VAULT_TF as readonly string[]).includes(raw) ? (raw as VaultTf) : "5m";
   if (isNonLivePreview()) {
     return NextResponse.json(previewVaultPayload(tf), {
       headers: { "Cache-Control": "no-store" },

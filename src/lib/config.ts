@@ -1,3 +1,4 @@
+import Decimal from "decimal.js";
 import { isMaintenanceMode } from "./gameConfig.ts";
 
 /**
@@ -39,9 +40,28 @@ export const config = {
     return getAppUrl();
   },
   get vaultInitial() {
-    const raw = process.env.VAULT_INITIAL;
-    const amount = Number(raw);
-    if (!raw || !Number.isFinite(amount) || amount <= 0) {
+    const raw = process.env.VAULT_INITIAL?.trim();
+    if (!raw) {
+      throw new Error("VAULT_INITIAL must be explicitly configured before vault initialization");
+    }
+    let parsed: Decimal;
+    try {
+      parsed = new Decimal(raw);
+    } catch {
+      throw new Error("VAULT_INITIAL must be explicitly configured before vault initialization");
+    }
+    // PostgreSQL numeric(12, 2) and IEEE-754 safe integer cents bound
+    const MAX_VAULT_INITIAL = 100_000_000;
+    if (
+      !parsed.isFinite() ||
+      parsed.lte(0) ||
+      parsed.decimalPlaces() > 2 ||
+      parsed.gt(MAX_VAULT_INITIAL)
+    ) {
+      throw new Error("VAULT_INITIAL must be explicitly configured before vault initialization");
+    }
+    const amount = parsed.toNumber();
+    if (!Number.isFinite(amount) || amount <= 0) {
       throw new Error("VAULT_INITIAL must be explicitly configured before vault initialization");
     }
     return amount;

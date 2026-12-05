@@ -9,15 +9,17 @@ import {
   recoverSolanaSigner,
   shortAddr,
 } from "@/lib/solana";
+import { walletReferralCode } from "@/lib/wheelSpinRules";
 import {
   getSessionUser,
-  makeReferralCode,
   rewardSignupReferral,
   setSession,
   UserError,
 } from "@/lib/store";
 import { assertRegion, handleError, maintenanceBlocked } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { getRequestLocale } from "@/i18n";
+import { parseJson, walletVerifySchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -31,11 +33,12 @@ export async function POST(req: NextRequest) {
   const blocked = maintenanceBlocked();
   if (blocked) return blocked;
   try {
+    assertLiveDbMutationsAllowed();
     await limitByIp("verify", 20);
     const country = await assertRegion();
-    const body = await req.json().catch(() => ({}));
-    const nonce = String(body.nonce ?? "");
-    const signature = String(body.signature ?? "");
+    const body = parseJson(walletVerifySchema, await req.json().catch(() => ({})));
+    const nonce = body.nonce;
+    const signature = body.signature;
 
     // burn the nonce atomically — a signature can be used exactly once
     const claimed = await db
@@ -77,11 +80,25 @@ export async function POST(req: NextRequest) {
 
     if (me) {
       if (owner && owner.id !== me.id) throw new UserError("walletTaken", 409);
+      if (me.referredBy) {
+        const [inviter] = await db
+          .select({ walletAddress: users.walletAddress })
+          .from(users)
+          .where(eq(users.referralCode, me.referredBy))
+          .limit(1);
+        if (inviter?.walletAddress === address) {
+          await db
+            .update(users)
+            .set({ referredBy: null, referrerUserId: null })
+            .where(eq(users.id, me.id));
+        }
+      }
       await db
         .update(users)
         .set({
           walletAddress: address,
           payoutAddress: me.payoutAddress ?? address,
+          referralCode: walletReferralCode(address),
         })
         .where(eq(users.id, me.id));
       return NextResponse.json({ ok: true, linked: true });
@@ -106,6 +123,7 @@ export async function POST(req: NextRequest) {
 
     let created;
     try {
+    assertLiveDbMutationsAllowed();
       created = (
         await db
           .insert(users)
@@ -114,7 +132,7 @@ export async function POST(req: NextRequest) {
             displayName: shortAddr(address),
             walletAddress: address,
             payoutAddress: address,
-            referralCode: makeReferralCode(username),
+            referralCode: walletReferralCode(address),
             locale: await getRequestLocale(),
             country,
             termsAcceptedAt: new Date(),

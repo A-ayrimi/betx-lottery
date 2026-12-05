@@ -12,6 +12,7 @@ import {
   isTicketSerial,
   isTicketSerialCollision,
 } from "../src/lib/ticketSerial.ts";
+import { deriveTicketSelectionSummary } from "../src/lib/ticketSelection.ts";
 
 async function read(relative) {
   return readFile(new URL(relative, import.meta.url), "utf8");
@@ -47,6 +48,36 @@ test("ticket collision detection is limited to serial unique violations", () => 
   assert.equal(isTicketSerialCollision({ code: "23503" }), false);
 });
 
+test("ticket selection totals and continuation state follow the selected slots", async () => {
+  const availableSlots = new Set([1, 2, 4, 5, 7]);
+  const empty = deriveTicketSelectionSummary([], availableSlots, 1, 5, 100);
+  assert.deepEqual(empty, { selectedCount: 0, total: 0, canContinue: false });
+
+  const oneSelected = deriveTicketSelectionSummary([2], availableSlots, 1, 5, 100);
+  assert.deepEqual(oneSelected, { selectedCount: 1, total: 100, canContinue: true });
+
+  const multipleSelected = deriveTicketSelectionSummary([2, 4, 7], availableSlots, 3, 5, 100);
+  assert.deepEqual(multipleSelected, { selectedCount: 3, total: 300, canContinue: true });
+
+  const partialSelection = deriveTicketSelectionSummary([2], availableSlots, 3, 5, 100);
+  assert.deepEqual(partialSelection, { selectedCount: 1, total: 100, canContinue: false });
+
+  const cleared = deriveTicketSelectionSummary([], availableSlots, 3, 5, 100);
+  assert.deepEqual(cleared, { selectedCount: 0, total: 0, canContinue: false });
+
+  const unavailableSlot = deriveTicketSelectionSummary([3], availableSlots, 1, 5, 100);
+  assert.deepEqual(unavailableSlot, { selectedCount: 1, total: 100, canContinue: false });
+
+  const pool = await read("../src/components/PoolBand.tsx");
+  assert.match(pool, /deriveTicketSelectionSummary\(\s*selectedSlots,\s*availableSlotSet,\s*activeTicketQuantity,\s*remaining,\s*ticketPrice/);
+  assert.match(pool, /const clearSelection = \(\) => setSelectedSlots\(\[\]\)/);
+  assert.match(pool, /setSelectedSlots\(pickRandomSlots\(availableSlots, Math\.min\(activeTicketQuantity, remaining\)\)\)/);
+  assert.match(pool, /setTicketQuantity\(count\)[\s\S]*setSelectedSlots\(\(current\) => current\.slice\(0, count\)\)/);
+  assert.match(pool, /selectionSummary\.selectedCount === 0\s*\?\s*d\.pool\.selectTicketToContinue/);
+  assert.match(pool, /formatCurrency\(selectionSummary\.total, locale\)/);
+  assert.match(pool, /disabled=\{busy \|\| remaining < activeTicketQuantity \|\| paused \|\| !selectionSummary\.canContinue\}/);
+});
+
 test("purchase code retries serial collisions and persists ticket metadata", async () => {
   const store = await read("../src/lib/store.ts");
   assert.match(store, /makeTicketSerial\(round\.id\)/);
@@ -61,6 +92,7 @@ test("purchase code retries serial collisions and persists ticket metadata", asy
 test("database schema stores unique serials and verification metadata", async () => {
   const migration = await read("../supabase/migrations/20261127_m10_ticket_serial_metadata.sql");
   const constraints = await read("../supabase/migrations/20261127_m11_ticket_serial_constraints.sql");
+  const slotMigration = await read("../supabase/migrations/20261201_ticket_slot_numbers.sql");
   const schema = await read("../supabase/schema.sql");
   const drizzle = await read("../src/db/schema.ts");
 
@@ -73,11 +105,17 @@ test("database schema stores unique serials and verification metadata", async ()
   assert.match(constraints, /ADD CONSTRAINT "tickets_ticket_serial_unique" UNIQUE \("ticket_serial"\)/);
   assert.match(schema, /"ticket_serial" text NOT NULL/);
   assert.match(schema, /CONSTRAINT "tickets_ticket_serial_unique" UNIQUE\("ticket_serial"\)/);
+  assert.match(slotMigration, /row_number\(\) OVER \(PARTITION BY round_id ORDER BY id\)/);
+  assert.match(slotMigration, /CREATE UNIQUE INDEX IF NOT EXISTS "tickets_round_slot_unique"/);
+  assert.match(schema, /"slot_number" integer NOT NULL/);
+  assert.match(schema, /CONSTRAINT "tickets_round_slot_unique" UNIQUE\("round_id", "slot_number"\)/);
   for (const source of [schema, drizzle]) {
     assert.match(source, /ticket_serial/);
     assert.match(source, /wallet_address/);
     assert.match(source, /transaction_signature/);
   }
+  assert.match(drizzle, /slotNumber: integer\("slot_number"\)\.notNull\(\)/);
+  assert.match(drizzle, /tickets_round_slot_unique/);
 });
 
 test("ticket lookup validates serials before hitting the database", async () => {
@@ -98,41 +136,36 @@ test("ticket lookup validates serials before hitting the database", async () => 
 
 test("ticket cards expose copy, inspect, QR, and purchase receipt", async () => {
   const details = await read("../src/components/TicketDetails.tsx");
-  const wallet = await read("../src/components/Wallet.tsx");
+  const myTickets = await read("../src/components/MyTickets.tsx");
   const pool = await read("../src/components/PoolBand.tsx");
   const toasts = await read("../src/components/Toasts.tsx");
 
   assert.match(details, /navigator\.clipboard\.writeText\(serial\)/);
   assert.match(details, /<QRCodeSVG/);
   assert.match(details, /TicketDetailModal/);
-  assert.match(wallet, /TicketSerialRow/);
+  assert.match(myTickets, /TicketSerialRow/);
   assert.match(pool, /setInspectTicket\(\{/);
   assert.match(pool, /<TicketDetailModal ticket=\{inspectTicket\}/);
   assert.match(toasts, /PurchaseReceipt/);
 });
 
-test("number formatting localizes digits, separators, and percentages", async () => {
+test("number formatting keeps monetary values in English digits and LTR-safe USD form", async () => {
   const format = await read("../src/lib/format.ts");
   const client = await read("../src/i18n/client.tsx");
   const weekly = await read("../src/components/WeeklyJackpotWidget.tsx");
 
-  assert.match(format, /fa: \["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"\]/);
-  assert.match(format, /replace\(\/\[0-9\]\/g/);
   assert.match(format, /export function formatNumber/);
+  assert.match(format, /new Intl\.NumberFormat\("en-US"/);
   assert.match(format, /export const formatPercent/);
   assert.match(format, /style: "percent"/);
+  assert.match(format, /export function usd/);
+  assert.match(format, /Object\.is\(value, -0\) \|\| value < 0 \? `-\$\$\{abs\}` : `\$\$\{abs\}`/);
+  assert.match(format, /USD_LTR_PROPS/);
   assert.match(client, /n: \(v\) => formatNumber\(v, locale\)/);
   assert.match(client, /format: \(v, options\) => formatNumber\(v, locale, options\)/);
-  assert.match(weekly, /t\(c\.resetIn, \{ time: left \}\)/);
-
-  assert.match(format, /Number\(n\)\.toLocaleString\("en-US"/);
-  assert.match(format, /export function usd/);
-  assert.match(format, /formatNumber\(n, "fa"/);
-  const faCopy = JSON.stringify(fa);
-  assert.doesNotMatch(faCopy, /\$/);
-  assert.doesNotMatch(faCopy, /[0-9] دلار/);
-  assert.match(faCopy, /[۰-۹][٫۰-۹]* دلار/);
-  assert.match(faCopy, /[۰-۹] USDC/);
+  assert.match(weekly, /c\.recordedFees/);
+  assert.match(weekly, /usd\(grossCents \/ 100, locale\)/);
+  assert.doesNotMatch(weekly, /resetIn|nextSundayUtc/);
 });
 
 test("payout copy is tokenized against the selected tier", async () => {
@@ -140,17 +173,18 @@ test("payout copy is tokenized against the selected tier", async () => {
   const pool = await read("../src/components/PoolBand.tsx");
   const sections = await read("../src/components/Sections.tsx");
   const payout = await read("../src/lib/payoutCopy.ts");
-  const homePage = await read("../src/app/[locale]/page.tsx");
+  const homePage = await read("../src/app/[locale]/(platform)/page.tsx");
 
   assert.match(payout, /export function payoutVars/);
   assert.match(payout, /priceUsd: number \| string/);
-  assert.match(hero, /t\(d\.hero\.body, payout\)/);
-  assert.match(pool, /t\(d\.pool\.body, payout\)/);
+  assert.match(hero, /<LtrTemplate\s+template=\{d\.hero\.body\}/);
+  assert.match(pool, /<LtrTemplate\s+template=\{d\.pool\.body\}/);
+  assert.match(pool, /<LtrTemplate\s+template=\{line\}/);
   assert.match(pool, /t\(d\.pool\.yourChance, \{ n: n\(mine\), capacity: n\(capacity\), p: pct\(mine\) \}\)/);
-  assert.match(sections, /t\(d\.prizes\.body, payout\)/);
-  assert.match(sections, /t\(r\.amount, payout\)/);
-  assert.match(sections, /t\(f\.a, payout\)/);
-  assert.match(homePage, /d\.meta\.description[\s\S]*\{price\}[\s\S]*\{capacity\}/);
+  assert.match(sections, /<LtrTemplate\s+template=\{d\.prizes\.body\}/);
+  assert.match(sections, /<LtrTemplate\s+template=\{r\.amount\}/);
+  assert.match(sections, /<LtrTemplate\s+template=\{f\.a\}/);
+  assert.match(homePage, /title: d\.meta\.title, description: d\.meta\.description/);
 });
 
 test("all locales expose tokenized ticket, verification, and payout copy", () => {
@@ -158,21 +192,25 @@ test("all locales expose tokenized ticket, verification, and payout copy", () =>
   for (const [code, dict] of Object.entries(locales)) {
     assert.deepEqual(Object.keys(dict).sort(), expectedKeys, `${code} dictionary keys differ`);
     assert.ok(dict.ticket && dict.verification, `${code} is missing ticket/verification copy`);
-    assert.match(getPath(dict, "meta.description"), /\{price\}/);
-    assert.match(getPath(dict, "meta.description"), /\{capacity\}/);
+    assert.ok(dict.pool.selectTicketToContinue, `${code} is missing the empty-selection CTA`);
+    assert.doesNotMatch(getPath(dict, "meta.description"), /\{price\}|\{capacity\}/);
     assert.match(getPath(dict, "hero.body"), /\{capacity\}/);
-    assert.match(getPath(dict, "hero.body"), /\{winner\}|\{prize\}/);
+    assert.match(getPath(dict, "hero.body"), /\{winnerShare\}/);
     assert.match(getPath(dict, "pool.money1"), /\{capacity\}/);
     assert.match(getPath(dict, "pool.money1"), /\{price\}/);
     assert.match(getPath(dict, "pool.money1"), /\{pool\}/);
     assert.match(getPath(dict, "pool.yourChance"), /\{n\}/);
     assert.match(getPath(dict, "pool.yourChance"), /\{capacity\}/);
-    assert.match(getPath(dict, "prizes.body"), /\{winner\}/);
-    assert.match(getPath(dict, "prizes.body"), /\{prizePct\}/);
-    assert.match(getPath(dict, "prizes.body"), /\{treasuryPct\}/);
-    assert.match(getPath(dict, "prizes.body"), /\{adminPct\}/);
+    assert.match(getPath(dict, "prizes.body"), /\{winnerShare\}/);
+    assert.match(getPath(dict, "prizes.body"), /\{treasuryShare\}/);
+    assert.match(getPath(dict, "prizes.body"), /\{adminShare\}/);
+    assert.match(getPath(dict, "prizes.rtpNote"), /\{winnerShare\}/);
+    assert.match(getPath(dict, "prizes.rtpNote"), /\{treasuryShare\}/);
+    assert.match(getPath(dict, "prizes.rtpNote"), /\{adminShare\}/);
     assert.match(getPath(dict, "faq.items.2.a"), /\{capacity\}/);
-    assert.match(getPath(dict, "faq.items.2.a"), /\{winner\}/);
+    assert.match(getPath(dict, "faq.items.2.a"), /\{winnerShare\}/);
+    assert.match(getPath(dict, "faq.items.2.a"), /\{treasuryShare\}/);
+    assert.match(getPath(dict, "faq.items.2.a"), /\{adminShare\}/);
   }
 
   assert.match(fa.ticket.copy, /کپی/);

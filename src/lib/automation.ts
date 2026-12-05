@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   automationState,
@@ -19,6 +19,7 @@ import { config } from "@/lib/config";
 import { REFUND_WINDOW_MS } from "@/lib/phase2Policy";
 import { autoDrawExpiredRounds, autoDrawFullRounds, refundRound } from "@/lib/store";
 import { getSolanaConfig } from "@/lib/solana";
+import { RECOVERABLE_SOLANA_DEPOSIT_STATUSES } from "@/lib/depositReservations";
 const solanaCfg = () => getSolanaConfig();
 
 async function solanaRpc<T>(method: string, params: unknown[]): Promise<T | null> {
@@ -183,6 +184,11 @@ import { feeConfig, feeQueue } from "@/lib/fees";
 import { sendMessage } from "@/lib/telegram";
 import { botStrings } from "@/i18n/bot";
 import { interpolate } from "@/i18n/config";
+import {
+  automationTriggerSchema,
+  parseInput,
+  type Trigger as AutomationTrigger,
+} from "@/lib/validation";
 
 /**
  * BETX autopilot. Runs every minute (cron) and opportunistically on traffic.
@@ -192,7 +198,11 @@ import { interpolate } from "@/i18n/config";
 
 const ID = "main";
 const LEASE_SECONDS = 120;
-type Trigger = "cron" | "admin";
+const AUTOMATION_MIN_INTERVAL_MS: Record<Trigger, number> = {
+  cron: 45_000,
+  admin: 10_000,
+};
+type Trigger = AutomationTrigger;
 
 const ago = (sec: number) => new Date(Date.now() - sec * 1000);
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 300);
@@ -244,7 +254,7 @@ export async function alert(key: string, text: string) {
 /* ------------------------------------------------------------- steps */
 
 async function reconcileDeposits() {
-  let credited = 0, expired = 0;
+  let credited = 0, deferred = 0, expired = 0;
 
   const stale = await db
     .update(deposits)
@@ -257,16 +267,29 @@ async function reconcileDeposits() {
     const confirming = await db
       .select({ id: deposits.id })
       .from(deposits)
-      .where(and(eq(deposits.provider, "solana"), eq(deposits.status, "confirming")))
+      .where(and(
+        eq(deposits.provider, "solana"),
+        eq(deposits.credited, false),
+        inArray(deposits.status, RECOVERABLE_SOLANA_DEPOSIT_STATUSES),
+        isNotNull(deposits.txHash),
+      ))
+      .orderBy(asc(deposits.updatedAt))
       .limit(25);
+    const failures: string[] = [];
     for (const d of confirming) {
-      const r = await settleSolanaDeposit(d.id);
-      if (r?.credited) credited++;
-      if (r?.status === "expired") expired++;
+      try {
+        const r = await settleSolanaDeposit(d.id);
+        if (r?.credited) credited++;
+        if (r?.status === "credit_deferred" || r?.status === "credit_deferred_limit") deferred++;
+        if (r?.status === "expired") expired++;
+      } catch (error) {
+        failures.push(`deposit ${d.id}: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
+    if (failures.length) throw new Error(`Deposit reconciliation failed: ${failures.join(" | ")}`);
   }
 
-  return { credited, expired };
+  return { credited, deferred, expired };
 }
 
 /** Finds USDT that reached the deposit address and credits it automatically. */
@@ -275,7 +298,7 @@ async function scanIncoming() {
   const st = await stateRow();
   const since = Math.max((st.scanCursor ?? Date.now() - 24 * 3600_000) - 10 * 60_000, Date.now() - 7 * 24 * 3600_000);
   const incoming = await listIncomingUsdc(solanaCfg().treasuryAddress, since);
-  let credited = 0, unmatched = 0, cursor = st.scanCursor ?? 0;
+  let credited = 0, deferred = 0, unmatched = 0, cursor = st.scanCursor ?? 0;
 
   for (const t of incoming) {
     cursor = Math.max(cursor, t.blockTime);
@@ -283,7 +306,9 @@ async function scanIncoming() {
     if (known) continue;
     const owner = (await db.select({ id: users.id }).from(users).where(eq(users.walletAddress, t.from)).limit(1))[0];
     if (owner) {
-      if (await creditOnchain(owner.id, t.txid, t.from)) credited++;
+      const outcome = await creditOnchain(owner.id, t.txid, t.from);
+      if (outcome === "credited") credited++;
+      if (outcome === "deferred") deferred++;
     } else {
       const ins = await db
         .insert(unmatchedTransfers)
@@ -299,13 +324,15 @@ async function scanIncoming() {
   for (const p of parked) {
     const owner = (await db.select({ id: users.id }).from(users).where(eq(users.walletAddress, p.fromAddress)).limit(1))[0];
     if (!owner) continue;
-    if (await creditOnchain(owner.id, p.txHash, p.fromAddress)) credited++;
+    const outcome = await creditOnchain(owner.id, p.txHash, p.fromAddress);
+    if (outcome === "credited") credited++;
+    if (outcome === "deferred") deferred++;
     await db.delete(unmatchedTransfers).where(eq(unmatchedTransfers.txHash, p.txHash));
   }
 
   await db.update(automationState).set({ scanCursor: cursor || Date.now() }).where(eq(automationState.id, ID));
   if (unmatched > 0) await alert("unmatched", `[ALERT] ${unmatched} USDT transfer(s) arrived from wallets not linked to any account. See /admin.`);
-  return { seen: incoming.length, credited, unmatched };
+  return { seen: incoming.length, credited, deferred, unmatched };
 }
 
 /**
@@ -478,8 +505,18 @@ async function dailyReport() {
 /* -------------------------------------------------------------- runner */
 
 export async function runAutomation(trigger: Trigger) {
+  const requestedTrigger = parseInput(automationTriggerSchema, trigger);
   if (config.maintenanceMode) return { skipped: true as const, reason: "maintenance" as const };
-  if (!(await acquire(trigger))) return { skipped: true as const };
+  const current = await stateRow();
+  const lastRunMs = current.lastRunAt ? new Date(current.lastRunAt).getTime() : 0;
+  if (
+    Number.isFinite(lastRunMs) &&
+    lastRunMs > 0 &&
+    Date.now() - lastRunMs < AUTOMATION_MIN_INTERVAL_MS[requestedTrigger]
+  ) {
+    return { skipped: true as const, reason: "recent" as const };
+  }
+  if (!(await acquire(requestedTrigger))) return { skipped: true as const };
   const started = Date.now();
   const report: Record<string, unknown> = {};
   const errors: string[] = [];
@@ -492,25 +529,29 @@ export async function runAutomation(trigger: Trigger) {
     }
   };
 
-  await step("deposits", reconcileDeposits);
-  await step("scan", scanIncoming);
-  await step("draws", drawFullRounds);
-  await step("fees", settleFees);
-  await step("rounds", refundStaleRounds);
-  await step("payouts", () => processAutoPayouts(alert));
-  await step("cleanup", cleanup);
-  await step("health", () => healthChecks(true));
-  await step("daily", dailyReport);
-
-  const ok = errors.length === 0;
-  const error = ok ? null : errors.join(" | ").slice(0, 2000);
-  const durationMs = Date.now() - started;
-  await db
-    .update(automationState)
-    .set({ lockedUntil: null, lastRunAt: new Date(), lastReport: report, lastError: error })
-    .where(eq(automationState.id, ID));
-  await db.insert(jobRuns).values({ trigger, ok, durationMs, report, error });
-  if (!ok) await alert("job-error", `[ALERT]  Some automation steps failed:\n${errors.join("\n")}`);
+  let ok = false;
+  let durationMs = 0;
+  try {
+    await step("deposits", reconcileDeposits);
+    await step("scan", scanIncoming);
+    await step("draws", drawFullRounds);
+    await step("fees", settleFees);
+    await step("rounds", refundStaleRounds);
+    await step("payouts", () => processAutoPayouts(alert));
+    await step("cleanup", cleanup);
+    await step("health", () => healthChecks(true));
+    await step("daily", dailyReport);
+  } finally {
+    ok = errors.length === 0;
+    const error = ok ? null : errors.join(" | ").slice(0, 2000);
+    durationMs = Date.now() - started;
+    await db
+      .update(automationState)
+      .set({ lockedUntil: null, lastRunAt: new Date(), lastReport: report, lastError: error })
+      .where(eq(automationState.id, ID));
+    await db.insert(jobRuns).values({ trigger: requestedTrigger, ok, durationMs, report, error });
+    if (!ok) await alert("job-error", `[ALERT]  Some automation steps failed:\n${errors.join("\n")}`);
+  }
   return { skipped: false as const, ok, durationMs, report, errors };
 }
 

@@ -120,7 +120,7 @@ export function Compliance() {
       </AnimatePresence>
 
       {!cookieOk && age === "ok" ? (
-        <div className="fixed inset-x-3 bottom-3 z-[85] mx-auto flex max-w-2xl flex-wrap items-center gap-3 rounded-2xl border border-rule bg-[#0b1512]/95 px-5 py-4 text-[13px] text-mint shadow-2xl backdrop-blur sm:flex-nowrap">
+        <div className="fixed inset-x-3 bottom-[calc(8.5rem+env(safe-area-inset-bottom))] z-[85] mx-auto max-h-[calc(100dvh-9.5rem-env(safe-area-inset-bottom))] max-w-2xl overflow-y-auto flex flex-wrap items-center gap-3 rounded-2xl border border-rule bg-[#0b1512]/95 px-5 py-4 text-[13px] text-mint shadow-2xl backdrop-blur sm:flex-nowrap lg:bottom-3 lg:max-h-[calc(100dvh-1.5rem)]">
           <p className="flex-1 leading-6">{d.compliance.cookie}</p>
           <a href={href("/privacy")} className="text-neon-2 hover:underline">{d.compliance.cookieMore}</a>
           <button

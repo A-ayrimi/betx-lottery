@@ -26,7 +26,6 @@ export default async function VerifyIndex({ params }: PageProps<"/[locale]/verif
     rows = await requireDrawHistory(30);
   } catch {
     dataUnavailable = true;
-    console.error("Draw history could not be loaded.");
   }
   return (
     <I18nProvider locale={locale} dict={getDictionary(locale)}>

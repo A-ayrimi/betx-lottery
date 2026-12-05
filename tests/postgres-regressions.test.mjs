@@ -3,6 +3,11 @@ import { readFile, readdir } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { isTransientDbError, shouldFailOpenRateLimit, shouldUseDevPreviewFallback } from "../src/lib/rateLimitFailOpen.ts";
+import {
+  DEPOSIT_LIMIT_COUNTED_STATUSES,
+  deferSolanaDepositCredit,
+} from "../src/lib/depositReservations.ts";
+import { reservePendingWithdrawalForBroadcast } from "../src/lib/withdrawalReservation.ts";
 
 const databaseUrl = process.env.BETX_TEST_DATABASE_URL;
 const safeDatabaseTarget = (() => {
@@ -202,8 +207,8 @@ test(
         ["INSERT INTO fee_transfers (round_id, amount, admin_wallet) VALUES (-1, 3, 'test')", []],
         ["INSERT INTO login_tokens (token, user_id, expires_at) VALUES ($1, -1, now())", [randomUUID()]],
         ["INSERT INTO rounds (winner_id) VALUES (-1)", []],
-        ["INSERT INTO tickets (round_id, user_id, ticket_serial, username) VALUES (-1, $1, $2, 'test')", [user.id, randomUUID()]],
-        ["INSERT INTO tickets (round_id, user_id, ticket_serial, username) VALUES ($1, -1, $2, 'test')", [round.id, randomUUID()]],
+        ["INSERT INTO tickets (round_id, user_id, ticket_serial, slot_number, username) VALUES (-1, $1, $2, 1, 'test')", [user.id, randomUUID()]],
+        ["INSERT INTO tickets (round_id, user_id, ticket_serial, slot_number, username) VALUES ($1, -1, $2, 1, 'test')", [round.id, randomUUID()]],
         ["INSERT INTO vault_snapshots (balance, reason, round_id) VALUES (0, 'test', -1)", []],
         ["INSERT INTO wheel_spins (user_id, prize) VALUES (-1, 0)", []],
         ["INSERT INTO withdrawals (user_id, username, amount, address) VALUES (-1, 'test', 5, 'test')", []],
@@ -276,6 +281,72 @@ test(
         reserveDeposit(db, { ...reservation, orderId: `SOL-${randomUUID()}` }),
         (error) => error instanceof DepositReservationError && error.code === "idempotency_conflict",
       );
+
+      const deferredUser = (
+        await pool.query(
+          "INSERT INTO users (username, display_name, referral_code, deposit_limit_daily) VALUES ($1, $2, $3, 1) RETURNING id",
+          [`deferred-${randomUUID()}`, "Deferred Deposit User", randomUUID().slice(0, 8)],
+        )
+      ).rows[0];
+      const transferSignature = `test-deposit-${randomUUID()}`;
+      const verifiedDeposit = (
+        await pool.query(
+          "INSERT INTO deposits (user_id, provider, order_id, amount_usd, pay_currency, status, tx_hash, from_address) VALUES ($1, 'solana', $2, 2, 'usdc-spl', 'confirmed', $3, 'test-wallet') RETURNING id",
+          [deferredUser.id, `SOL-${randomUUID()}`, transferSignature],
+        )
+      ).rows[0];
+      const deferredRows = await deferSolanaDepositCredit(db, verifiedDeposit.id, "daily_limit");
+      assert.equal(deferredRows.length, 1);
+      const deferredState = (
+        await pool.query(
+          "SELECT status, credited, tx_hash FROM deposits WHERE id = $1",
+          [verifiedDeposit.id],
+        )
+      ).rows[0];
+      assert.deepEqual(deferredState, {
+        status: "credit_deferred_limit",
+        credited: false,
+        tx_hash: transferSignature,
+      });
+      assert.ok(DEPOSIT_LIMIT_COUNTED_STATUSES.includes(deferredState.status));
+
+      const payoutUser = (
+        await pool.query(
+          "INSERT INTO users (username, display_name, referral_code) VALUES ($1, $2, $3) RETURNING id",
+          [`payout-${randomUUID()}`, "Payout Reservation User", randomUUID().slice(0, 8)],
+        )
+      ).rows[0];
+      const withdrawal = (
+        await pool.query(
+          "INSERT INTO withdrawals (user_id, username, amount, address) VALUES ($1, 'test', 5, 'test-destination') RETURNING id",
+          [payoutUser.id],
+        )
+      ).rows[0];
+      const payoutSignatures = [`sig-${randomUUID()}`, `sig-${randomUUID()}`];
+      const reserve = (signature) =>
+        db.transaction((tx) =>
+          reservePendingWithdrawalForBroadcast(tx, withdrawal.id, signature),
+        );
+      const reservations = await Promise.all(payoutSignatures.map(reserve));
+      assert.equal(reservations.filter(Boolean).length, 1);
+      const reservedWithdrawal = (
+        await pool.query(
+          "SELECT status, tx_hash FROM withdrawals WHERE id = $1",
+          [withdrawal.id],
+        )
+      ).rows[0];
+      assert.equal(reservedWithdrawal.status, "processing");
+      assert.ok(payoutSignatures.includes(reservedWithdrawal.tx_hash));
+
+      const retryClaim = await reserve(`sig-${randomUUID()}`);
+      assert.equal(retryClaim, false);
+      const afterUncertainAttempt = (
+        await pool.query(
+          "SELECT status, tx_hash FROM withdrawals WHERE id = $1",
+          [withdrawal.id],
+        )
+      ).rows[0];
+      assert.deepEqual(afterUncertainAttempt, reservedWithdrawal);
     } finally {
       if (pool) await pool.end();
       await adminPool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);

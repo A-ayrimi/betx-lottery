@@ -20,5 +20,5 @@ export async function generateMetadata({ params }: PageProps<"/[locale]/responsi
 export default async function ResponsibleGamingPage({ params }: PageProps<"/[locale]/responsible-gaming">) {
   const { locale } = await params;
   if (!isLocale(locale)) notFound();
-  return <LegalPage locale={locale} kind="responsible-gaming" />;
+  return <LegalPage locale={locale} kind="responsible-gaming" embedded />;
 }

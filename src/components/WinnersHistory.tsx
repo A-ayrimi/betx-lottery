@@ -5,11 +5,17 @@ import { motion } from "framer-motion";
 import { useApp } from "./AppProvider";
 import { formatNumber, usd } from "@/lib/format";
 import { useSelectedPayoutVars } from "@/lib/payoutCopy";
+import { LTR_PAYOUT_KEYS } from "@/lib/ltrCopyKeys";
+import { LtrTemplate } from "./LtrText";
 import { useI18n } from "@/i18n/client";
+
+const ISOLATE: React.CSSProperties = { unicodeBidi: "isolate" };
 
 interface HistoryRow {
   roundId: number;
   winnerName: string;
+  winnerWalletAddress?: string | null;
+  winnerAccount?: string | null;
   winningSerial: string;
   prize: number;
   fee: number;
@@ -157,11 +163,11 @@ export function WinnersHistory() {
             ? d.draw.demoNotice
             : maintenance
               ? d.ui.maintenanceBanner
-              : t(d.board.autoDrawNote, payout)}
+              : <LtrTemplate template={d.board.autoDrawNote} vars={payout} keys={LTR_PAYOUT_KEYS} />}
           {!isPreview ? (
             <>
               <br />
-              <span className="text-foil">◆</span> {t(d.board.treasuryNote, payout)}{" "}
+              <span className="text-foil">◆</span> <LtrTemplate template={d.board.treasuryNote} vars={payout} keys={LTR_PAYOUT_KEYS} />{" "}
               <code dir="ltr" className="font-display text-[11px] text-neon-2">
                 {state?.config.adminWallet ?? state?.vault.adminWallet ?? ""}
               </code>
@@ -186,7 +192,7 @@ export function WinnersHistory() {
                     ? d.errors.unavailable
                     : loading
                       ? d.vaultChart.loading
-                      : t(d.board.noDraws, payout)}
+                      : <LtrTemplate template={d.board.noDraws} vars={payout} keys={LTR_PAYOUT_KEYS} />}
                 </p>
               ) : (
                 unique.map((w) => {
@@ -204,11 +210,18 @@ export function WinnersHistory() {
                       <span dir="ltr" className="font-display tnum text-start text-sm font-bold text-foil">
                         #{formatNumber(w.roundId, locale)}
                       </span>
-                      <span className="flex min-w-0 items-center gap-2 truncate text-[14px] font-bold text-white">
-                        <span className="truncate">{w.winnerName}</span>
-                        {fresh ? (
-                          <span className="shrink-0 rounded-full bg-neon/15 px-2 py-0.5 text-[10px] font-bold text-neon-2">
-                            {d.board.newBadge}
+                      <span className="flex min-w-0 flex-col gap-0.5 text-[14px] font-bold text-white">
+                        <span className="flex min-w-0 items-center gap-2 truncate">
+                          <span className="truncate">{w.winnerName}</span>
+                          {fresh ? (
+                            <span className="shrink-0 rounded-full bg-neon/15 px-2 py-0.5 text-[10px] font-bold text-neon-2">
+                              {d.board.newBadge}
+                            </span>
+                          ) : null}
+                        </span>
+                        {(w.winnerWalletAddress || w.winnerAccount) ? (
+                          <span dir="ltr" style={ISOLATE} className="truncate text-[10px] font-medium text-mint/75">
+                            {w.winnerWalletAddress ?? w.winnerAccount}
                           </span>
                         ) : null}
                       </span>
@@ -233,12 +246,14 @@ export function WinnersHistory() {
                         )}
                       </span>
                       {demoEnabled ? (
-                        <span className="text-[12px] text-foil">{d.wc.demoBadge}</span>
+                        <a href={href(`/verify/${w.roundId}`)} className="text-[12px] text-foil underline-offset-4 hover:underline">
+                          {d.wc.demoBadge}
+                        </a>
                       ) : !w.seedHash || !w.serverSeed ? (
                         <span className="text-[11px] leading-4 text-foil">{d.board.historyPending}</span>
                       ) : (
                         <a
-                          href={href("/verify")}
+                          href={href(`/verify/${w.roundId}`)}
                           className="text-[12px] text-neon-2/80 underline-offset-4 hover:underline"
                         >
                           {d.board.verify}

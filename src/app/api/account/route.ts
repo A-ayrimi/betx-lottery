@@ -5,8 +5,10 @@ import { db } from "@/db";
 import { users } from "@/db/schema";
 import { getSessionUser, selfExclude, setDepositLimit, UserError } from "@/lib/store";
 import { handleError, maintenanceBlocked, unauthorized } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { isLocale } from "@/i18n/config";
 import { countryFrom } from "@/lib/geo";
+import { parseJson, accountActionSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -19,12 +21,13 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   try {
+    assertLiveDbMutationsAllowed();
     const blocked = maintenanceBlocked();
     if (blocked) return blocked;
     const me = await getSessionUser();
     if (!me) return unauthorized();
     await rateLimit("account", me.id, 20);
-    const body = await req.json().catch(() => ({}));
+    const body = parseJson(accountActionSchema, await req.json().catch(() => ({})));
 
     switch (body.action) {
       case "accept_terms":

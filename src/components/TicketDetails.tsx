@@ -5,6 +5,7 @@ import { QRCodeSVG } from "qrcode.react";
 import { formatNumber } from "@/lib/format";
 import { useI18n } from "@/i18n/client";
 import { useApp } from "./AppProvider";
+import { SignatureTicketCard, type SignatureTicketStatus } from "./SignatureTicketCard";
 
 const subscribeToLocation = () => () => {};
 const getLocationOrigin = () => window.location.origin;
@@ -19,6 +20,8 @@ export type TicketView = {
   prize?: number;
   walletAddress?: string | null;
   transactionReference?: string | null;
+  tierCode?: string;
+  tierName?: string;
 };
 
 type LiveTicket = {
@@ -36,6 +39,48 @@ type LiveTicket = {
   seedHash: string | null;
 };
 
+async function copyTextSafely(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below for iframe / restricted clipboard contexts
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function ticketCardStatus(status?: string): SignatureTicketStatus {
+  switch (status) {
+    case "available":
+    case "selected":
+    case "sold":
+    case "disabled":
+    case "active":
+    case "pending":
+    case "winner":
+    case "lost":
+    case "refunded":
+      return status;
+    default:
+      return "sold";
+  }
+}
+
 function useCopySerial() {
   const { d } = useI18n();
   const { setToast } = useApp();
@@ -43,7 +88,7 @@ function useCopySerial() {
 
   const copy = async (serial: string) => {
     try {
-      await navigator.clipboard.writeText(serial);
+      if (!(await copyTextSafely(serial))) return;
       setCopied(serial);
       setToast(d.ticket.copied);
     } catch {
@@ -88,27 +133,37 @@ export function TicketDetailModal({ ticket, onClose }: { ticket: TicketView; onC
         prize: live.prize,
         walletAddress: live.walletAddress,
         transactionReference: live.transactionSignature,
+        tierCode: ticket.tierCode,
+        tierName: live.tierName,
       }
     : ticket;
-  const statusKey = view.status ?? "pending";
-  const label = (d.ticket.statusLabels as Record<string, string>)[statusKey] ?? statusKey;
+  const statusKey = view.status;
+  const label = statusKey
+    ? (d.ticket.statusLabels as Record<string, string>)[statusKey] ?? statusKey
+    : d.pool.sold;
   const roundStatusLabel = live
     ? (d.ticket.roundStatusLabels as Record<string, string>)[live.roundStatus] ?? live.roundStatus
     : "";
+  const ticketContext = [
+    live?.tierName ?? view.tierName,
+    `${d.ticket.round}: ${formatNumber(view.roundId, locale)}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const lookupPath = href(`/ticket/${encodeURIComponent(ticket.serial)}`);
   const lookupUrl = origin ? `${origin}${lookupPath}` : "";
   const verifyPath = href(`/verify/${view.roundId}`);
 
   return (
     <div
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-[#04100c]/85 px-4 py-8 backdrop-blur-md"
+      className="fixed inset-0 z-[110] flex items-start justify-center overflow-y-auto bg-[#04100c]/85 px-4 py-6 backdrop-blur-md sm:items-center sm:py-8"
       role="dialog"
       aria-modal="true"
       aria-label={`${d.ticket.title} ${view.serial}`}
       onClick={onClose}
     >
       <div
-        className="panel relative w-full max-w-md rounded-2xl border border-foil/35 p-6"
+        className="panel relative max-h-[85vh] w-full max-w-md overflow-y-auto rounded-2xl border border-foil/35 p-6"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">
@@ -121,38 +176,32 @@ export function TicketDetailModal({ ticket, onClose }: { ticket: TicketView; onC
           </button>
         </div>
 
-        <div className="mt-5 rounded-xl border border-foil/25 bg-foil/[0.05] p-4">
-          <p dir="ltr" className="break-all font-display text-sm font-bold tracking-[0.1em] text-white">
-            {view.serial}
-          </p>
-          <button
-            type="button"
-            onClick={() => void copy(view.serial)}
-            className="focus-ring mt-3 rounded-full border border-neon/35 px-4 py-1.5 text-xs font-bold text-neon-2 hover:bg-neon/10"
-          >
-            {copied === view.serial ? d.ticket.copied : d.ticket.copy}
-          </button>
-        </div>
+        <SignatureTicketCard
+          tierCode={view.tierCode}
+          number={view.serial}
+          numberLabel={d.ticket.serial}
+          status={ticketCardStatus(view.status)}
+          statusLabel={label}
+          context={ticketContext}
+          layout="collection"
+          className="mt-5"
+        >
+          <span>
+            <button
+              type="button"
+              onClick={() => void copy(view.serial)}
+              className="focus-ring rounded-full border border-neon/35 px-4 py-1.5 text-xs font-bold text-neon-2 hover:bg-neon/10"
+            >
+              {copied === view.serial ? d.ticket.copied : d.ticket.copy}
+            </button>
+          </span>
+        </SignatureTicketCard>
 
         <div className="mt-4 grid grid-cols-2 gap-3 text-[12px]">
-          <p className="rounded-xl border border-rule bg-black/20 p-3">
-            <span className="micro block text-mint/70">{d.ticket.round}</span>
-            <span className="font-display mt-1 block text-sm font-bold text-white">{formatNumber(view.roundId, locale)}</span>
-          </p>
-          <p className="rounded-xl border border-rule bg-black/20 p-3">
-            <span className="micro block text-mint/70">{d.ticket.status}</span>
-            <span className="mt-1 block text-sm font-bold text-foil">{label}</span>
-          </p>
           {roundStatusLabel ? (
             <p className="col-span-2 rounded-xl border border-rule bg-black/20 p-3">
               <span className="micro block text-mint/70">{d.ticket.roundStatus}</span>
               <span className="mt-1 block text-sm font-bold text-white">{roundStatusLabel}</span>
-            </p>
-          ) : null}
-          {live?.tierName ? (
-            <p className="rounded-xl border border-rule bg-black/20 p-3">
-              <span className="micro block text-mint/70">{d.verification.tier}</span>
-              <span className="mt-1 block text-sm font-bold text-white">{live.tierName}</span>
             </p>
           ) : null}
           {live?.username ? (
@@ -216,7 +265,7 @@ export function TicketPublicCopy({
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(serial);
+      if (!(await copyTextSafely(serial))) return;
       setState("copied");
     } catch {
       setState("failed");
@@ -249,29 +298,24 @@ export function TicketSerialRow({ ticket }: { ticket: TicketView }) {
   const { d, locale } = useI18n();
   const { copied, copy } = useCopySerial();
   const [open, setOpen] = useState(false);
+  const statusKey = ticket.status ?? "sold";
+  const label = statusKey === "sold"
+    ? d.pool.sold
+    : (d.ticket.statusLabels as Record<string, string>)[statusKey] ?? statusKey;
 
   return (
-    <div className="rounded-xl border border-foil/25 bg-black/25 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="micro text-mint/70">{d.ticket.round}: {formatNumber(ticket.roundId, locale)}</p>
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            dir="ltr"
-            className="focus-ring mt-1 block break-all text-start font-display text-[13px] font-bold tracking-[0.08em] text-white hover:text-foil"
-          >
-            {ticket.serial}
-          </button>
-        </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={() => void copy(ticket.serial)}
-            className="focus-ring rounded-full border border-neon/35 px-3 py-1.5 text-[11px] font-bold text-neon-2 hover:bg-neon/10"
-          >
-            {copied === ticket.serial ? d.ticket.copied : d.ticket.copy}
-          </button>
+    <>
+      <SignatureTicketCard
+        tierCode={ticket.tierCode}
+        number={ticket.serial}
+        numberLabel={d.ticket.serial}
+        status={ticketCardStatus(ticket.status)}
+        statusLabel={label}
+        context={`${d.ticket.round}: ${formatNumber(ticket.roundId, locale)}`}
+        layout="collection"
+        className="rounded-xl border border-foil/25 bg-black/25"
+      >
+        <span className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setOpen(true)}
@@ -279,10 +323,17 @@ export function TicketSerialRow({ ticket }: { ticket: TicketView }) {
           >
             {d.ticket.inspect}
           </button>
-        </div>
-      </div>
+          <button
+            type="button"
+            onClick={() => void copy(ticket.serial)}
+            className="focus-ring rounded-full border border-neon/35 px-3 py-1.5 text-[11px] font-bold text-neon-2 hover:bg-neon/10"
+          >
+            {copied === ticket.serial ? d.ticket.copied : d.ticket.copy}
+          </button>
+        </span>
+      </SignatureTicketCard>
       {open ? <TicketDetailModal ticket={ticket} onClose={() => setOpen(false)} /> : null}
-    </div>
+    </>
   );
 }
 
@@ -302,14 +353,14 @@ export function PurchaseReceipt({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-[#04100c]/85 px-4 py-8 backdrop-blur-md"
+      className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-[#04100c]/85 px-4 py-6 backdrop-blur-md sm:items-center sm:py-8"
       role="dialog"
       aria-modal="true"
       aria-label={d.ticket.purchaseTitle}
       onClick={onClose}
     >
       <div
-        className="panel relative w-full max-w-lg rounded-2xl border border-neon/35 p-6"
+        className="panel relative max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-neon/35 p-6"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-4">

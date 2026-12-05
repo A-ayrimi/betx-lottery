@@ -23,8 +23,9 @@ export function legalDoc(kind: "terms" | "privacy" | "responsible-gaming"): Lega
         ] },
         { h: "3. The games", p: [
           "Lucky pool: published tiers define each round's ticket price, capacity and allocation. A completed round receives a provisional result that is settled only after admin review and approval; winner, treasury and BETX platform fee amounts are published for the selected tier and recorded separately. Withdrawals are available only when the published payments switch is enabled and after security checks.",
-          "Daily wheel: one free spin every 24 hours plus one bonus spin after each referred user's first qualifying ticket purchase. Guest spins are previews only and cannot win prizes or receive balance.",
+          "Welcome wheel: one free spin per connected wallet, plus one bonus spin after each referred user's first qualifying ticket purchase. There is no daily or 24-hour entitlement. Guest spins are previews only and cannot win prizes or receive balance.",
           "Draws use commit-reveal HMAC-SHA256: a SHA-256 commitment of the server seed is published before each round and the seed is revealed after the draw so the winner can be independently recomputed. No client or external randomness source is used.",
+          "Wheel spins use a SHA-256 server-seed commitment published before the spin, a unique nonce and a client seed contribution. After the spin the server seed is revealed so the sector and prize can be independently verified. Exact weighted probabilities are published alongside the wheel.",
         ] },
         { h: "4. Deposits and withdrawals", p: [
           "When payments are enabled, deposits are accepted in SPL-USDC on the Solana network. Funds sent on the wrong network or to the wrong address cannot be recovered.",

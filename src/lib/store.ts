@@ -1,6 +1,6 @@
-﻿import { cookies } from "next/headers";
+import { cookies } from "next/headers";
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
-import { and, asc, desc, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, like, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   deposits,
@@ -18,6 +18,7 @@ import {
   treasuryTransactions,
   users,
   vault,
+  wheelSpinCommitments,
   wheelSpins,
   withdrawals,
   type Round,
@@ -26,11 +27,39 @@ import {
 } from "@/db/schema";
 import { config, publicConfig } from "@/lib/config";
 import { assertMutationsOpen } from "@/lib/mutationGuard";
+import {
+  DEPOSIT_LIMIT_COUNTED_STATUSES,
+  deferSolanaDepositCredit,
+} from "@/lib/depositReservations";
+import { reservePendingWithdrawalForBroadcast } from "@/lib/withdrawalReservation";
 import { commitRevealIndex } from "@/lib/drawFairness";
 import { isTicketSerialCollision, makeTicketSerial } from "@/lib/ticketSerial";
+import { resolveTicketSlots } from "@/lib/ticketSlots";
 import { appendAdminAuditEvent, writePhase2DrawEvidence, writePhase2SettlementProof } from "@/lib/phase2Runtime";
 import { evaluatePhase2Refund } from "@/lib/phase2Policy";
 import { WHEEL_SECTORS } from "@/lib/wheel";
+import {
+  createWheelServerSeed,
+  createWheelSpinNonce,
+  isValidWheelClientSeed,
+  resolveWheelOutcome,
+  verifyWheelProof,
+  wheelServerSeedCommitment,
+  type WheelFairnessProof,
+  type WheelFairnessReceipt,
+} from "@/lib/wheelFairness";
+import {
+  formatWheelMoney,
+  isValidWheelIdempotencyKey,
+  parseWheelMoneyToCents,
+  resolveWheelPayout,
+  scopeWheelSpinIdempotencyKey,
+  wheelLedgerReference,
+  wheelLedgerReferenceForKey,
+  wheelLedgerTransactionKey,
+  wheelSurplusCents,
+} from "@/lib/wheelFinance";
+import { spinKind } from "@/lib/wheelSpinRules";
 import type { Dict } from "@/i18n/dictionaries/en";
 import { regionStatus } from "@/lib/geo";
 import { headers } from "next/headers";
@@ -46,7 +75,7 @@ function isSolanaAddress(addr: string): boolean {
 
 function toSolanaUsdcUnits(amount: number): bigint {
   if (!Number.isFinite(amount) || amount <= 0) return BigInt(0);
-  return BigInt(Math.round(amount * 1_000_000));
+  return BigInt(decimalValue(amount).mul(1_000_000).toFixed(0));
 }
 
 async function lookupSolanaUsdcTransfers(
@@ -146,6 +175,7 @@ import {
   isValidSolanaAddress,
   isValidSolanaTxSignature,
 } from "@/lib/solana";
+import { decimalNumber, decimalValue } from "@/lib/decimalMoney";
 import { roundMoney } from "@/lib/tierAccounting";
 import { deriveTierAmounts, tierLockKey, winnerAmountsForTier } from "@/lib/tierMath";
 
@@ -531,6 +561,7 @@ export async function initializeAdminVault(actor: string) {
         .values({
           balance: String(initialCapital),
           initialCapital: String(initialCapital),
+          growthBalance: "0",
           adminWallet,
         })
         .returning()
@@ -716,17 +747,101 @@ export async function refundRound(roundId: number) {
   });
 }
 
-/**
- * Records the vault balance AFTER a change, inside the caller's transaction,
- * so the candle chart always reflects committed, real balance movements.
- */
-export async function recordVaultSnapshot(q: Q, reason: string, delta: number, roundId?: number | null, at?: Date) {
+type VaultAccounting = {
+  balance: number;
+  vaultFloor: number;
+  wheelCashBudget: number;
+  initialCapital: number;
+  totalFees: number;
+  totalPaid: number;
+  roundsCompleted: number;
+  adminEarnings: number;
+  adminPaid: number;
+  treasuryPaid: number;
+  ticketsSold: number;
+  hasVerifiedSeed: number;
+  legacyFinancialEntries: number;
+  rawBalance: number;
+  rawInitialCapital: number;
+  rawDelta: number;
+  ledgerStatus: "verified" | "historical_reconciliation_required" | "drift_detected";
+};
+
+const SETTLED_ROUND_ENTRY_SQL = sql`exists (
+  select 1 from ${rounds}
+  where ${rounds.id} = ${ledger.roundId}
+    and ${rounds.status} in (${ROUND_STATUSES.SETTLED}, 'settled')
+    and ${rounds.winnerId} is not null
+    and ${rounds.winningSerial} is not null
+    and ${rounds.approvedAt} is not null
+    and ${rounds.settledAt} is not null
+)`;
+
+async function getVaultAccounting(q: Q): Promise<VaultAccounting> {
+  const row = (await q.select().from(vault).limit(1))[0];
+  const [financial] = await q
+    .select({
+      balance: sql<string>`coalesce(sum(case when ${ledger.account} = 'vault_balance' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and (${ledger.type} = 'vault_seed' or (${ledger.type} = 'vault_treasury_contribution' and ${SETTLED_ROUND_ENTRY_SQL})) then ${ledger.amount} else 0 end), 0)`,
+      vaultFloor: sql<string>`coalesce(sum(case when ${ledger.account} = 'vault_balance' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and (${ledger.type} = 'vault_seed' or (${ledger.type} = 'vault_treasury_contribution' and ${SETTLED_ROUND_ENTRY_SQL})) then ${ledger.amount} else 0 end), 0)`,
+      wheelCashBudget: sql<string>`coalesce(${vault.growthBalance}, 0)`,
+      initialCapital: sql<string>`coalesce(sum(case when ${ledger.account} = 'vault_balance' and ${ledger.type} = 'vault_seed' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null then ${ledger.amount} else 0 end), 0)`,
+      totalFees: sql<string>`coalesce(sum(case when ${ledger.account} = 'accounting' and ${ledger.type} = 'treasury_contribution' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and ${SETTLED_ROUND_ENTRY_SQL} then ${ledger.amount} else 0 end), 0)`,
+      totalPaid: sql<string>`coalesce(sum(case when ${ledger.account} = 'accounting' and ${ledger.type} = 'prize_allocation' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and ${SETTLED_ROUND_ENTRY_SQL} then ${ledger.amount} else 0 end), 0)`,
+      adminEarnings: sql<string>`coalesce(sum(case when ${ledger.account} = 'accounting' and ${ledger.type} = 'admin_gross_revenue' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and ${SETTLED_ROUND_ENTRY_SQL} then ${ledger.amount} else 0 end), 0)`,
+      treasuryPaid: sql<string>`coalesce(-sum(case when ${ledger.account} = 'treasury_transfer' and ${ledger.type} = 'treasury_transfer' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null then ${ledger.amount} else 0 end), 0)`,
+      adminPaid: sql<string>`coalesce(-sum(case when ${ledger.account} = 'admin_transfer' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null then ${ledger.amount} else 0 end), 0)`,
+      roundsCompleted: sql<number>`count(distinct case when ${ledger.account} = 'accounting' and ${ledger.type} = 'ticket_revenue' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and ${SETTLED_ROUND_ENTRY_SQL} then ${ledger.roundId} end)::int`,
+      hasVerifiedSeed: sql<number>`count(case when ${ledger.account} = 'vault_balance' and ${ledger.type} = 'vault_seed' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null then 1 end)::int`,
+      legacyFinancialEntries: sql<number>`count(case when ${ledger.type} in ('ticket_buy','ticket_refund','prize','ticket_revenue','prize_allocation','treasury_contribution','admin_gross_revenue','vault_seed','initial_capital','withdraw_paid') and (${ledger.account} is null or ${ledger.reference} is null or ${ledger.transactionKey} is null) then 1 end)::int`,
+    })
+    .from(ledger);
+  const [ticketsSoldRow] = await q
+    .select({ c: sql<number>`count(*)::int` })
+    .from(tickets)
+    .innerJoin(rounds, eq(tickets.roundId, rounds.id))
+    .where(inArray(rounds.status, SALES_ELIGIBLE_ROUND_STATUSES));
+
+  const balance = roundMoney(Number(financial?.balance ?? 0));
+  const initialCapital = roundMoney(Number(financial?.initialCapital ?? 0));
+  const rawBalance = roundMoney(Number(row?.balance ?? balance));
+  const rawInitialCapital = roundMoney(Number(row?.initialCapital ?? initialCapital));
+  const rawDelta = roundMoney(rawBalance - balance);
+  const hasVerifiedSeed = Number(financial?.hasVerifiedSeed ?? 0);
+  const legacyFinancialEntries = Number(financial?.legacyFinancialEntries ?? 0);
+  const ledgerStatus: VaultAccounting["ledgerStatus"] =
+    Math.abs(rawDelta) > 0.009
+      ? "drift_detected"
+      : hasVerifiedSeed === 0 || legacyFinancialEntries > 0
+        ? "historical_reconciliation_required"
+        : "verified";
+
+  return {
+    balance,
+    vaultFloor: roundMoney(Math.max(balance, Number(financial?.vaultFloor ?? initialCapital))),
+    wheelCashBudget: roundMoney(Math.max(0, Number(financial?.wheelCashBudget ?? 0))),
+    initialCapital,
+    totalFees: roundMoney(Number(financial?.totalFees ?? 0)),
+    totalPaid: roundMoney(Number(financial?.totalPaid ?? 0)),
+    roundsCompleted: Number(financial?.roundsCompleted ?? 0),
+    adminEarnings: roundMoney(Number(financial?.adminEarnings ?? 0)),
+    adminPaid: roundMoney(Number(financial?.adminPaid ?? 0)),
+    treasuryPaid: roundMoney(Number(financial?.treasuryPaid ?? 0)),
+    ticketsSold: Number(ticketsSoldRow?.c ?? row?.ticketsSold ?? 0),
+    hasVerifiedSeed,
+    legacyFinancialEntries,
+    rawBalance,
+    rawInitialCapital,
+    rawDelta,
+    ledgerStatus,
+  };
+}
+
+export async function recordVaultSnapshot(q: Q, reason: string, delta: number | string, roundId?: number | null, at?: Date) {
   assertMutationsOpen();
-  const v = (await q.select().from(vault).limit(1))[0];
-  if (!v) return;
+  const accounting = await getVaultAccounting(q);
   await q.insert(vaultSnapshots).values({
-    balance: String(Number(v.balance)),
-    delta: String(delta),
+    balance: formatWheelMoney(parseWheelMoneyToCents(String(accounting.balance))),
+    delta: formatWheelMoney(parseWheelMoneyToCents(String(delta))),
     reason,
     roundId: roundId ?? null,
     ...(at ? { createdAt: at } : {}),
@@ -797,20 +912,26 @@ export async function setSession(userId: number) {
 /** Called once when a brand-new user signs up with a code. */
 export async function rewardSignupReferral(q: Q, inviteeId: number, code: string) {
   assertMutationsOpen();
-  const r = await q.select().from(users).where(eq(users.referralCode, code)).limit(1);
-  const inviter = r[0];
-  if (!inviter || inviter.id === inviteeId) return null;
-  await q.update(users).set({ referredBy: code }).where(eq(users.id, inviteeId));
+  const [inviter] = await q.select().from(users).where(eq(users.referralCode, code)).limit(1);
+  const [invitee] = await q
+    .select({ walletAddress: users.walletAddress, referredBy: users.referredBy })
+    .from(users)
+    .where(eq(users.id, inviteeId))
+    .limit(1);
+  if (!inviter || !invitee || invitee.referredBy) return null;
+  const sameWallet =
+    Boolean(inviter.walletAddress) && inviter.walletAddress === invitee.walletAddress;
+  if (inviter.id === inviteeId || sameWallet) return null;
   await q
     .update(users)
-    .set({ bonusSpins: sql`${users.bonusSpins} + 1` })
-    .where(eq(users.id, inviter.id));
+    .set({ referredBy: code, referrerUserId: inviter.id })
+    .where(eq(users.id, inviteeId));
   await q.insert(ledger).values({
     userId: inviter.id,
     username: inviter.username,
     type: "referral",
     amount: "0",
-    note: "+1 bonus spin: friend joined",
+    note: "Referred wallet linked · ticket purchase unlocks a spin",
     account: "user",
     reference: randomUUID(),
   });
@@ -842,62 +963,307 @@ async function lastSpin(q: Q, userId: number) {
 export async function canSpin(q: Q, userId: number, bonusSpins: number) {
   if (bonusSpins > 0) return true;
   const last = await lastSpin(q, userId);
-  return !last || Date.now() - new Date(last.createdAt).getTime() >= SPIN_COOLDOWN_MS;
+  return !last;
 }
 
-export async function spinWheel(userId: number) {
+export type WheelSpinFairnessInput = {
+  commitmentId: number;
+  clientSeed: string;
+};
+
+export type WheelSpinFairness = WheelFairnessReceipt;
+
+export type WheelSpinResult = {
+  index: number;
+  prize: number;
+  loyaltySpins: number;
+  replayed: boolean;
+  fairness: WheelSpinFairness | null;
+};
+
+function wheelFairnessFromSpin(row: typeof wheelSpins.$inferSelect): WheelSpinFairness | null {
+  if (
+    !row.serverSeed ||
+    !row.clientSeed ||
+    !row.spinNonce ||
+    !row.serverSeedHash ||
+    row.profitCentsAtSpin === null
+  ) {
+    return null;
+  }
+  const proof: WheelFairnessProof = {
+    serverSeed: row.serverSeed,
+    clientSeed: row.clientSeed,
+    nonce: row.spinNonce,
+    profitCents: row.profitCentsAtSpin,
+    commitment: row.serverSeedHash,
+  };
+  const verification = verifyWheelProof(proof);
+  if (!("digest" in verification)) return null;
+  return {
+    serverSeed: row.serverSeed,
+    clientSeed: row.clientSeed,
+    nonce: row.spinNonce,
+    commitment: row.serverSeedHash,
+    digest: verification.digest,
+    profitCents: row.profitCentsAtSpin,
+    rawBucket: verification.rawBucket,
+    rawIndex: verification.rawIndex,
+    index: verification.index,
+    prizeCents: verification.prizeCents,
+    adjustedForProfit: verification.adjustedForProfit,
+    verified: verification.ok,
+  };
+}
+
+export async function createWheelSpinCommitment(userId: number) {
   assertMutationsOpen();
+  const serverSeed = createWheelServerSeed();
+  const nonce = createWheelSpinNonce();
+  const serverSeedHash = wheelServerSeedCommitment(serverSeed);
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+  const row = (
+    await db
+      .insert(wheelSpinCommitments)
+      .values({ userId, nonce, serverSeed, serverSeedHash, expiresAt })
+      .returning({
+        id: wheelSpinCommitments.id,
+        nonce: wheelSpinCommitments.nonce,
+        serverSeedHash: wheelSpinCommitments.serverSeedHash,
+        expiresAt: wheelSpinCommitments.expiresAt,
+      })
+  )[0];
+  return {
+    commitmentId: row.id,
+    nonce: row.nonce,
+    commitment: row.serverSeedHash,
+    expiresAt: row.expiresAt.toISOString(),
+    algorithm: "SHA-256 commitment / HMAC-SHA256 outcome",
+  };
+}
+
+export async function spinWheel(
+  userId: number,
+  idempotencyKey: string,
+  fairness: WheelSpinFairnessInput,
+): Promise<WheelSpinResult> {
+  assertMutationsOpen();
+  const scopedKey = scopeWheelSpinIdempotencyKey(userId, idempotencyKey);
+
   return db.transaction(async (tx) => {
+    const loadReplay = async (): Promise<WheelSpinResult | null> => {
+      const previous = (
+        await tx
+          .select()
+          .from(wheelSpins)
+          .where(and(eq(wheelSpins.idempotencyKey, scopedKey), eq(wheelSpins.userId, userId)))
+          .limit(1)
+      )[0];
+      if (!previous) return null;
+      const cents = parseWheelMoneyToCents(previous.prize);
+      return {
+        index: previous.sectorIndex ?? 0,
+        prize: Number(formatWheelMoney(cents)),
+        loyaltySpins: cents === 0 ? 1 : 0,
+        replayed: true as const,
+        fairness: wheelFairnessFromSpin(previous),
+      };
+    };
+
+    const replayed = await loadReplay();
+    if (replayed) return replayed;
+
+    if (
+      !fairness ||
+      !Number.isSafeInteger(fairness.commitmentId) ||
+      fairness.commitmentId <= 0 ||
+      !isValidWheelClientSeed(fairness.clientSeed)
+    ) {
+      throw new UserError("fairnessRequired", 400);
+    }
+    const commitment = (
+      await tx
+        .select()
+        .from(wheelSpinCommitments)
+        .where(
+          and(
+            eq(wheelSpinCommitments.id, fairness.commitmentId),
+            eq(wheelSpinCommitments.userId, userId),
+          ),
+        )
+        .for("update")
+    )[0];
+    if (!commitment) throw new UserError("fairnessInvalid", 400);
+    if (commitment.status !== "COMMITTED") throw new UserError("fairnessUnavailable", 409);
+    if (commitment.expiresAt.getTime() <= Date.now()) throw new UserError("fairnessExpired", 410);
+    if (wheelServerSeedCommitment(commitment.serverSeed) !== commitment.serverSeedHash) {
+      throw new UserError("fairnessInvalid", 400);
+    }
+
     const me = (await tx.select().from(users).where(eq(users.id, userId)).for("update"))[0];
     if (!me) throw new UserError("userNotFound", 404);
+    const replayedAfterLock = await loadReplay();
+    if (replayedAfterLock) return replayedAfterLock;
     assertCanPlay(me);
+    if (!me.walletAddress) throw new UserError("loginToSpin", 401);
     const last = await lastSpin(tx, me.id);
-    const freeSpinReady = !last || Date.now() - new Date(last.createdAt).getTime() >= SPIN_COOLDOWN_MS;
-    if (!freeSpinReady && me.bonusSpins < 1) {
-      throw new UserError("spinTomorrow", 429);
+    const welcomeAvailable = !last;
+    const kind = spinKind(!welcomeAvailable, me.bonusSpins);
+    if (!kind) throw new UserError("spinLocked", 429);
+
+    let sourceLedgerId: number | null = null;
+    if (kind === "referral") {
+      const unlockRows = await tx
+        .select({ id: ledger.id })
+        .from(ledger)
+        .where(
+          and(
+            eq(ledger.userId, me.id),
+            eq(ledger.type, "referral"),
+            eq(ledger.amount, "0"),
+            like(ledger.transactionKey, "referral-purchase:%"),
+          ),
+        )
+        .orderBy(asc(ledger.id))
+        .for("update");
+      const consumed = new Set(
+        (
+          await tx
+            .select({ id: wheelSpins.sourceLedgerId })
+            .from(wheelSpins)
+            .where(isNotNull(wheelSpins.sourceLedgerId))
+        ).map((row) => row.id),
+      );
+      const unlock = unlockRows.find((row) => !consumed.has(row.id));
+      if (!unlock) throw new UserError("spinLocked", 429);
+      sourceLedgerId = unlock.id;
     }
+
     const v = (await tx.select().from(vault).limit(1).for("update"))[0];
-    const profit = Number(v.balance) - Number(v.initialCapital);
-
-    let index = pickSectorIndex();
-    // the vault floor is sacred: spins only pay from realised profit
-    if (WHEEL_SECTORS[index].value > profit) {
-      index = WHEEL_SECTORS.findIndex((s) => s.value === 0.1);
+    if (!v) throw new Error("Vault must be initialized explicitly before wheel spin");
+    const accounting = await getVaultAccounting(tx);
+    if (accounting.ledgerStatus === "drift_detected") {
+      throw new UserError("unavailable", 503, { reason: "vault_reconciliation_required" });
     }
-    const prize = profit >= WHEEL_SECTORS[index].value ? WHEEL_SECTORS[index].value : 0;
+    const vaultFloorCents = parseWheelMoneyToCents(String(Math.max(Number(v.balance), accounting.vaultFloor)));
+    const cashBudgetCents = parseWheelMoneyToCents(String(accounting.wheelCashBudget));
+    const surplusCents = wheelSurplusCents(vaultFloorCents + cashBudgetCents, vaultFloorCents);
+    const outcome = resolveWheelOutcome(
+      commitment.serverSeed,
+      fairness.clientSeed,
+      commitment.nonce,
+      surplusCents,
+    );
+    const index = outcome.index;
+    const payout = resolveWheelPayout(outcome.prizeCents, surplusCents);
+    const prizeAmount = formatWheelMoney(payout.cashCents);
 
-    const spin = (await tx.insert(wheelSpins).values({ userId: me.id, prize: String(prize) }).returning({ id: wheelSpins.id }))[0];
+    await tx
+      .update(wheelSpinCommitments)
+      .set({ status: "USED", clientSeed: fairness.clientSeed })
+      .where(eq(wheelSpinCommitments.id, commitment.id));
+
+    const spin = (
+      await tx
+        .insert(wheelSpins)
+        .values({
+          userId: me.id,
+          walletAddress: me.walletAddress,
+          prize: prizeAmount,
+          sectorIndex: index,
+          spinType: kind,
+          idempotencyKey: scopedKey,
+          sourceLedgerId,
+          serverSeed: commitment.serverSeed,
+          serverSeedHash: commitment.serverSeedHash,
+          clientSeed: fairness.clientSeed,
+          spinNonce: commitment.nonce,
+          profitCentsAtSpin: surplusCents,
+        })
+        .onConflictDoNothing({ target: wheelSpins.idempotencyKey })
+        .returning({ id: wheelSpins.id })
+    )[0];
+    if (!spin) {
+      const retry = await loadReplay();
+      if (retry) return retry;
+      throw new UserError("unavailable", 409);
+    }
+
+    await tx
+      .update(wheelSpinCommitments)
+      .set({ usedSpinId: spin.id })
+      .where(eq(wheelSpinCommitments.id, commitment.id));
+
     await tx
       .update(users)
       .set({
-        balance: sql`${users.balance} + ${prize}`,
-        bonusSpins: Math.max(0, me.bonusSpins - (freeSpinReady ? 0 : 1)),
+        balance: sql`${users.balance} + ${prizeAmount}`,
+        bonusSpins: Math.max(0, me.bonusSpins - (kind === "welcome" ? 0 : 1) + payout.bonusSpins),
       })
       .where(eq(users.id, me.id));
-    if (prize > 0) {
-      await tx.update(vault).set({ balance: sql`${vault.balance} - ${prize}`, updatedAt: new Date() });
-      await recordVaultSnapshot(tx, "spin", -prize);
+    if (payout.kind === "cash") {
+      await tx
+        .update(vault)
+        .set({
+          growthBalance: sql`GREATEST(0, ${vault.growthBalance} - ${prizeAmount})`,
+          updatedAt: new Date(),
+        });
       await tx.insert(ledger).values({
         userId: null,
-        username: "vault",
-        type: "vault_spin_debit",
-        amount: String(-prize),
-        note: `Wheel payout for spin ${spin.id}`,
-        account: "vault_balance",
-        reference: randomUUID(),
-        transactionKey: `wheel-spin:${spin.id}:vault-debit`,
+        username: "wheel",
+        type: "wheel_budget_payout",
+        amount: formatWheelMoney(-payout.cashCents),
+        note: `Wheel cash payout for spin ${spin.id}`,
+        account: "wheel_cash_budget",
+        reference: wheelLedgerReference(spin.id, "wheel-budget-debit"),
+        transactionKey: wheelLedgerTransactionKey(spin.id, "wheel-budget-debit"),
+      });
+    } else {
+      await tx.insert(ledger).values({
+        userId: me.id,
+        username: me.username,
+        type: "wheel_loyalty_credit",
+        amount: "0",
+        note: `Wheel loyalty bonus spin for spin ${spin.id}`,
+        account: "user",
+        reference: wheelLedgerReference(spin.id, "loyalty-credit"),
+        transactionKey: wheelLedgerTransactionKey(spin.id, "loyalty-credit"),
       });
     }
     await tx.insert(ledger).values({
       userId: me.id,
       username: me.username,
       type: "spin",
-      amount: String(prize),
-      note: "Daily wheel prize",
+      amount: prizeAmount,
+      note: payout.kind === "loyalty"
+        ? "Wheel loyalty bonus spin"
+        : kind === "welcome"
+          ? "Welcome wheel prize"
+          : "Referral wheel prize",
       account: "user",
-      reference: randomUUID(),
+      reference: wheelLedgerReference(spin.id, "reward-credit"),
+      transactionKey: wheelLedgerTransactionKey(spin.id, "reward-credit"),
     });
-    return { index, prize };
+    return {
+      index,
+      prize: Number(prizeAmount),
+      loyaltySpins: payout.bonusSpins,
+      replayed: false as const,
+      fairness: {
+        serverSeed: commitment.serverSeed,
+        clientSeed: fairness.clientSeed,
+        nonce: commitment.nonce,
+        commitment: commitment.serverSeedHash,
+        digest: outcome.digest,
+        profitCents: surplusCents,
+        rawBucket: outcome.rawBucket,
+        rawIndex: outcome.rawIndex,
+        index: outcome.index,
+        prizeCents: payout.cashCents,
+        adjustedForProfit: outcome.adjustedForProfit,
+        verified: true,
+      },
+    };
   });
 }
 
@@ -910,10 +1276,14 @@ export interface DrawOutcome {
   winningSerial: string;
   prize: number;
   fee: number;
+  adminGrossRevenue: number;
   roundId: number;
+  seedHash: string;
   serverSeed: string;
   drawnAt: string;
   adminWallet: string;
+  winnerWalletAddress: string | null;
+  winnerAccount: string;
   serials: string[];
   youWon: boolean;
   yourTickets: number;
@@ -1047,10 +1417,14 @@ async function drawRound(
     winningSerial: winner.ticketSerial,
     prize,
     fee: amounts.fee,
+    adminGrossRevenue: amounts.admin,
     roundId,
+    seedHash: row.seedHash,
     serverSeed: row.serverSeed,
     drawnAt: drawnAt.toISOString(),
     adminWallet,
+    winnerWalletAddress: winnerRow?.walletAddress ?? winner.walletAddress ?? null,
+    winnerAccount: winnerRow?.username ?? winner.username,
     serials: pool.map((t) => t.ticketSerial),
     youWon: winner.userId === buyerId,
     yourTickets: pool.filter((t) => t.userId === buyerId).length,
@@ -1098,7 +1472,6 @@ export async function autoDrawExpiredRounds(triggerUserId = 0): Promise<DrawOutc
     .from(rounds)
     .where(and(
       inArray(rounds.status, [ROUND_STATUSES.OPEN, ROUND_STATUSES.FULL, "open", "full"]),
-      eq(rounds.sold, rounds.capacity),
       isNotNull(rounds.closesAt),
       lt(rounds.closesAt, new Date()),
     ))
@@ -1106,6 +1479,15 @@ export async function autoDrawExpiredRounds(triggerUserId = 0): Promise<DrawOutc
   const outcomes: DrawOutcome[] = [];
   for (const r of open) {
     if (!r.serverSeed || !r.seedHash) continue;
+    const buyerRows = await db
+      .select({ count: sql<number>`count(distinct ${tickets.userId})::int` })
+      .from(tickets)
+      .where(eq(tickets.roundId, r.id));
+    const uniqueBuyers = Number(buyerRows[0]?.count ?? 0);
+    if (uniqueBuyers <= 1) {
+      await refundRound(r.id);
+      continue;
+    }
     const outcome = await db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${tierLockKey(r.tierId ?? 1)})`);
       return drawRound(tx, r.id, triggerUserId);
@@ -1258,21 +1640,27 @@ export async function settleApprovedRound(roundId: number, actor: string) {
     const winner = (await tx.select().from(users).where(eq(users.id, row.winnerId)).limit(1))[0];
     if (!winner) throw new Error(`Round ${roundId} winner account is missing`);
     const settlementReference = randomUUID();
+    const settledAt = new Date();
     if (!config.adminWallet) throw new Error("ADMIN_WALLET must be configured before settlement");
     const vaultRow = (await tx.select().from(vault).limit(1).for("update"))[0];
     if (!vaultRow) throw new Error("Vault must be initialized explicitly before settlement");
+    const vaultAccounting = await getVaultAccounting(tx);
+    const floorBase = Math.max(Number(vaultRow.balance), vaultAccounting.vaultFloor);
+    const nextVaultFloor = decimalNumber(decimalValue(floorBase).plus(decimalValue(treasuryContribution)));
+    if (nextVaultFloor < floorBase) throw new Error(`Round ${roundId} would lower the vault floor`);
 
     await tx.update(users).set({ balance: sql`${users.balance} + ${prize}` }).where(eq(users.id, winner.id));
     await tx.update(vault).set({
-      balance: sql`${vault.balance} + ${treasuryContribution}`,
+      balance: String(nextVaultFloor),
+      initialCapital: String(vaultAccounting.initialCapital),
+      growthBalance: sql`${vault.growthBalance} + ${adminGrossRevenue}`,
       totalFees: sql`${vault.totalFees} + ${treasuryContribution}`,
       adminEarnings: sql`${vault.adminEarnings} + ${adminGrossRevenue}`,
       adminWallet: config.adminWallet,
       totalPaid: sql`${vault.totalPaid} + ${prize}`,
       roundsCompleted: sql`${vault.roundsCompleted} + 1`,
-      updatedAt: new Date(),
+      updatedAt: settledAt,
     });
-    await recordVaultSnapshot(tx, "settlement", treasuryContribution, roundId);
     const accountingEntries = getRoundAccountingEntries({
       ticketRevenue: amounts.totalPool,
       prize,
@@ -1365,6 +1753,7 @@ export async function settleApprovedRound(roundId: number, actor: string) {
         transactionKey: `round:${roundId}:admin-revenue`,
       },
     ]);
+    await recordVaultSnapshot(tx, "settlement", treasuryContribution, roundId);
     await tx.insert(roundSettlements).values({
       roundId,
       tierId: tier.id,
@@ -1373,7 +1762,8 @@ export async function settleApprovedRound(roundId: number, actor: string) {
       treasuryAmount: String(treasuryContribution),
       adminAmount: String(adminGrossRevenue),
       ledgerReference: settlementReference,
-      status: "PENDING",
+      status: "SETTLED",
+      settledAt,
     });
     await tx.insert(treasuryTransactions).values([
       {
@@ -1408,7 +1798,7 @@ export async function settleApprovedRound(roundId: number, actor: string) {
       adminWallet: config.adminWallet,
       status: "accrued",
     });
-    await tx.update(rounds).set({ status: ROUND_STATUSES.SETTLED, settledAt: new Date(), feeStatus: "accrued" }).where(eq(rounds.id, roundId));
+    await tx.update(rounds).set({ status: ROUND_STATUSES.SETTLED, settledAt, feeStatus: "accrued" }).where(eq(rounds.id, roundId));
     await tx.insert(adminAuditLog).values({
       actor,
       action: "round.settle",
@@ -1471,7 +1861,7 @@ export async function getDrawHistory(limit = 20, offset = 0) {
         isNotNull(rounds.settledAt),
       )),
     db
-      .select({ round: rounds, displayName: users.displayName, username: users.username })
+      .select({ round: rounds, displayName: users.displayName, username: users.username, walletAddress: users.walletAddress })
       .from(rounds)
       .leftJoin(users, eq(users.id, rounds.winnerId))
       .where(and(
@@ -1490,9 +1880,11 @@ export async function getDrawHistory(limit = 20, offset = 0) {
     total: total[0]?.c ?? 0,
     limit: safeLimit,
     offset: safeOffset,
-    draws: rows.map(({ round: w, displayName, username }) => ({
+    draws: rows.map(({ round: w, displayName, username, walletAddress }) => ({
       roundId: w.id,
       winnerName: displayName ?? username ?? "Unknown User",
+      winnerWalletAddress: walletAddress ?? null,
+      winnerAccount: username ?? displayName ?? "Unknown User",
       winningSerial: w.winningSerial ?? "-",
       prize: Number(w.prize),
       fee: Number(w.fee),
@@ -1508,7 +1900,12 @@ export async function getDrawHistory(limit = 20, offset = 0) {
   };
 }
 
-export async function buyTickets(userId: number, requested: number, tierSelector?: string | number) {
+export async function buyTickets(
+  userId: number,
+  requested: number,
+  tierSelector?: string | number,
+  requestedSlots?: readonly number[],
+) {
   assertMutationsOpen();
   const count = Math.min(10, Math.max(1, Math.floor(requested) || 1));
   const serialRetryLimit = 5;
@@ -1544,34 +1941,40 @@ export async function buyTickets(userId: number, requested: number, tierSelector
       .from(tickets)
       .where(and(eq(tickets.roundId, round.id), eq(tickets.kind, "gold")));
     const currentSold = sold?.count ?? 0;
+    const occupiedSlotRows = await tx
+      .select({ slotNumber: tickets.slotNumber })
+      .from(tickets)
+      .where(eq(tickets.roundId, round.id));
     const take = getTicketPurchaseCount(round.capacity, currentSold, count);
     if (take <= 0) throw new UserError("roundFull");
+    if (requestedSlots && (requestedSlots.length !== count || take !== count)) {
+      throw new UserError("slotUnavailable", 409);
+    }
+    const assignedSlots = resolveTicketSlots(
+      round.capacity,
+      occupiedSlotRows.map(({ slotNumber }) => slotNumber),
+      take,
+      requestedSlots,
+    );
+    if (!assignedSlots) throw new UserError("slotUnavailable", 409);
 
     const cost = roundMoney(take * tier.priceUsd);
     if (Number(me.balance) < cost) {
       throw new UserError("insufficient", 402, { n: take, cost: usd(cost) });
     }
 
-    let firstGoldenTicket = false;
-    if (me.referredBy) {
-      const [previousTickets] = await tx
-        .select({ count: sql<number>`count(*)::int` })
-        .from(tickets)
-        .where(and(eq(tickets.userId, me.id), eq(tickets.kind, "gold")));
-      firstGoldenTicket = (previousTickets?.count ?? 0) === 0;
-    }
-
     const transactionSignature = randomUUID();
     const created = await tx
       .insert(tickets)
       .values(
-        Array.from({ length: take }, () => ({
+        assignedSlots.map((slotNumber) => ({
           roundId: round.id,
           userId: me.id,
           username: me.username,
           kind: "gold",
           tierId: tier.id,
           amountUsd: String(tier.priceUsd),
+          slotNumber,
           ticketSerial: makeTicketSerial(round.id),
           walletAddress: me.walletAddress,
           transactionSignature,
@@ -1589,9 +1992,6 @@ export async function buyTickets(userId: number, requested: number, tierSelector
       status: nextStatus,
     }).where(eq(rounds.id, round.id));
 
-    if (newSold >= round.capacity) {
-      await openNewRound(tx, tier);
-    }
     await tx.update(vault).set({ ticketsSold: sql`${vault.ticketsSold} + ${take}`, updatedAt: new Date() });
     await tx.insert(ledger).values({
       userId: me.id,
@@ -1606,25 +2006,48 @@ export async function buyTickets(userId: number, requested: number, tierSelector
       transactionKey: `ticket-purchase:${transactionSignature}`,
     });
 
-    if (firstGoldenTicket && me.referredBy) {
+    if (me.referredBy && me.walletAddress) {
       const inviter = (
         await tx.select().from(users).where(eq(users.referralCode, me.referredBy)).limit(1)
       )[0];
-      if (inviter && inviter.id !== me.id) {
-        await tx
-          .update(users)
-          .set({ bonusSpins: sql`${users.bonusSpins} + 1` })
-          .where(eq(users.id, inviter.id));
-        await tx.insert(ledger).values({
-          userId: inviter.id,
-          username: inviter.username,
-          type: "referral",
-          amount: "0",
-          note: `Golden ticket referral spin (${me.username})`,
-          account: "user",
-          tierId: tier.id,
-          reference: randomUUID(),
-        });
+      const selfReferral =
+        !inviter ||
+        inviter.id === me.id ||
+        Boolean(inviter.walletAddress && inviter.walletAddress === me.walletAddress);
+      if (inviter && !selfReferral) {
+        const unlockKey = `referral-purchase:${inviter.id}:${me.walletAddress}`;
+        const credited = await tx
+          .insert(ledger)
+          .values({
+            userId: inviter.id,
+            username: inviter.username,
+            type: "referral",
+            amount: "0",
+            note: `Referred wallet ticket purchase (${me.username}) · +1 wheel unlock`,
+            account: "user",
+            roundId: round.id,
+            tierId: tier.id,
+            reference: wheelLedgerReferenceForKey(unlockKey),
+            transactionKey: unlockKey,
+          })
+          .onConflictDoNothing()
+          .returning({ id: ledger.id });
+        if (credited.length) {
+          await tx
+            .update(users)
+            .set({ bonusSpins: sql`${users.bonusSpins} + 1` })
+            .where(eq(users.id, inviter.id));
+        }
+      }
+    }
+
+    let draw: DrawOutcome | null = null;
+    if (newSold >= round.capacity) {
+      draw = await drawRound(tx, round.id, me.id);
+      const currentRound = (await tx.select({ status: rounds.status }).from(rounds).where(eq(rounds.id, round.id)).limit(1))[0];
+      const currentStatus = normalizeRoundStatus(currentRound?.status ?? round.status);
+      if (currentStatus === ROUND_STATUSES.FULL || currentStatus === ROUND_STATUSES.AWAITING_ADMIN_APPROVAL || currentStatus === ROUND_STATUSES.SETTLED) {
+        await openNewRound(tx, tier);
       }
     }
 
@@ -1633,7 +2056,7 @@ export async function buyTickets(userId: number, requested: number, tierSelector
         roundId: round.id,
         tierCode: tier.code,
         transactionReference: transactionSignature,
-        draw: null,
+        draw,
       };
       });
     } catch (error) {
@@ -1650,9 +2073,14 @@ export async function buyTickets(userId: number, requested: number, tierSelector
  * Idempotently credit a confirmed deposit. Safe to call any number of times
  * for the same deposit (duplicate webhooks, retries, manual reconciliation).
  */
-export async function creditDeposit(depositId: number, status = "finished") {
+export async function creditDeposit(
+  depositId: number,
+  status = "finished",
+  database: typeof db = db,
+) {
   assertMutationsOpen();
-  return db.transaction(async (tx) => {
+  try {
+    return await database.transaction(async (tx) => {
     const dep = (await tx.select().from(deposits).where(eq(deposits.id, depositId)).for("update"))[0];
     if (!dep) return null;
     if (dep.credited) return { alreadyCredited: true as const, deposit: dep, inviter: null, user: null };
@@ -1670,7 +2098,7 @@ export async function creditDeposit(depositId: number, status = "finished") {
             and(
               eq(deposits.userId, dep.userId),
               gte(deposits.createdAt, new Date(Date.now() - 24 * 60 * 60 * 1000)),
-              inArray(deposits.status, ["waiting", "confirming", "confirmed", "sending", "partially_paid", "finished"]),
+              inArray(deposits.status, DEPOSIT_LIMIT_COUNTED_STATUSES),
               sql`${deposits.id} <> ${dep.id}`,
             ),
           );
@@ -1738,7 +2166,28 @@ export async function creditDeposit(depositId: number, status = "finished") {
     }
 
     return { alreadyCredited: false as const, deposit: dep, inviter, user: me };
-  });
+    });
+  } catch (error) {
+    let updateError: unknown;
+    try {
+      await deferSolanaDepositCredit(
+        database,
+        depositId,
+        error instanceof UserError && error.code === "depositLimit"
+          ? "daily_limit"
+          : "retryable_error",
+      );
+    } catch (markError) {
+      updateError = markError;
+    }
+    if (updateError) {
+      throw new AggregateError(
+        [error, updateError],
+        "Deposit credit failed and its deferred status could not be recorded",
+      );
+    }
+    throw error;
+  }
 }
 
 /* ------------------------------------------------------------ withdrawals */
@@ -1786,6 +2235,34 @@ export async function requestWithdrawal(userId: number, amount: number, address:
   });
 }
 
+export async function claimWithdrawalForBroadcast(
+  id: number,
+  txHash: string,
+  actor: string,
+  database: typeof db = db,
+) {
+  assertMutationsOpen();
+  return database.transaction(async (tx) => {
+    const claimed = await reservePendingWithdrawalForBroadcast(tx, id, txHash);
+    if (!claimed) return false;
+
+    await tx.insert(adminAuditLog).values({
+      actor,
+      action: "withdrawal.broadcast_claim",
+      entity: "withdrawal",
+      entityId: id,
+      details: { status: "processing", txHash },
+    });
+    await appendAdminAuditEvent(tx, {
+      actor,
+      action: "withdrawal.broadcast_claim",
+      subject: `withdrawal:${id}`,
+      metadata: { status: "processing", txHash },
+    });
+    return true;
+  });
+}
+
 export async function processWithdrawal(
   id: number,
   action: "paid" | "rejected",
@@ -1800,6 +2277,9 @@ export async function processWithdrawal(
     if (!isValidSolanaTxSignature(clean)) throw new UserError("txMismatch");
     const pending = (await db.select().from(withdrawals).where(eq(withdrawals.id, id)).limit(1))[0];
     if (!pending) throw new UserError("wdNotFound", 404);
+    if (pending.status !== "processing" || pending.txHash !== clean) {
+      throw new UserError("wdProcessed");
+    }
     const treasuryAddress = getSolanaConfig().treasuryAddress;
     if (!treasuryAddress) throw new UserError("gatewayOff", 503);
     const chain = await lookupSolanaUsdcTransfers(clean);
@@ -1815,7 +2295,13 @@ export async function processWithdrawal(
   return db.transaction(async (tx) => {
     const w = (await tx.select().from(withdrawals).where(eq(withdrawals.id, id)).for("update"))[0];
     if (!w) throw new UserError("wdNotFound", 404);
-    if (w.status !== "pending") throw new UserError("wdProcessed");
+    if (
+      action === "paid"
+        ? w.status !== "processing" || w.txHash !== verifiedTxHash
+        : w.status !== "pending"
+    ) {
+      throw new UserError("wdProcessed");
+    }
     await tx
       .update(withdrawals)
       .set({ status: action, txHash: verifiedTxHash, note: note || null, processedAt: new Date() })
@@ -1871,29 +2357,8 @@ export async function getState(tierSelector?: string | number) {
   const round = await findOpenRound(tierSelector);
   const tiers = await listActiveTiers();
   const v = (await db.select().from(vault).limit(1))[0];
-  const settledRoundEntry = sql`exists (
-    select 1 from ${rounds}
-    where ${rounds.id} = ${ledger.roundId}
-      and ${rounds.status} in (${ROUND_STATUSES.SETTLED}, 'settled')
-      and ${rounds.winnerId} is not null
-      and ${rounds.winningSerial} is not null
-      and ${rounds.approvedAt} is not null
-      and ${rounds.settledAt} is not null
-  )`;
-  const [financial] = await db
-    .select({
-      balance: sql<string>`coalesce(sum(case when ${ledger.account} = 'vault_balance' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null then ${ledger.amount} else 0 end), 0)`,
-      initialCapital: sql<string>`coalesce(sum(case when ${ledger.account} = 'vault_balance' and ${ledger.type} = 'vault_seed' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null then ${ledger.amount} else 0 end), 0)`,
-      totalFees: sql<string>`coalesce(sum(case when ${ledger.account} = 'accounting' and ${ledger.type} = 'treasury_contribution' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and ${settledRoundEntry} then ${ledger.amount} else 0 end), 0)`,
-      totalPaid: sql<string>`coalesce(sum(case when ${ledger.account} = 'accounting' and ${ledger.type} = 'prize_allocation' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and ${settledRoundEntry} then ${ledger.amount} else 0 end), 0)`,
-      adminEarnings: sql<string>`coalesce(sum(case when ${ledger.account} = 'accounting' and ${ledger.type} = 'admin_gross_revenue' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and ${settledRoundEntry} then ${ledger.amount} else 0 end), 0)`,
-      treasuryPaid: sql<string>`coalesce(-sum(case when ${ledger.account} = 'treasury_transfer' and ${ledger.type} = 'treasury_transfer' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null then ${ledger.amount} else 0 end), 0)`,
-      adminPaid: sql<string>`coalesce(-sum(case when ${ledger.account} = 'admin_transfer' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null then ${ledger.amount} else 0 end), 0)`,
-      roundsCompleted: sql<number>`count(distinct case when ${ledger.account} = 'accounting' and ${ledger.type} = 'ticket_revenue' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null and ${settledRoundEntry} then ${ledger.roundId} end)::int`,
-      hasVerifiedSeed: sql<number>`count(case when ${ledger.account} = 'vault_balance' and ${ledger.type} = 'vault_seed' and ${ledger.reference} is not null and ${ledger.transactionKey} is not null then 1 end)::int`,
-      legacyFinancialEntries: sql<number>`count(case when ${ledger.type} in ('ticket_buy','ticket_refund','prize','ticket_revenue','prize_allocation','treasury_contribution','admin_gross_revenue','vault_seed','initial_capital','withdraw_paid') and (${ledger.account} is null or ${ledger.reference} is null or ${ledger.transactionKey} is null) then 1 end)::int`,
-    })
-    .from(ledger);
+  const settledRoundEntry = SETTLED_ROUND_ENTRY_SQL;
+  const financial = await getVaultAccounting(db);
 
   const recent = await db
     .select({ entry: ledger, username: users.username })
@@ -1909,10 +2374,32 @@ export async function getState(tierSelector?: string | number) {
     ))
     .orderBy(desc(ledger.id))
     .limit(10);
+  const buyReferences = [
+    ...new Set(
+      recent
+        .filter(({ entry }) => entry.type === "ticket_buy" && typeof entry.reference === "string" && entry.reference.length > 0)
+        .map(({ entry }) => entry.reference as string),
+    ),
+  ];
+  const ticketCountRows = buyReferences.length
+    ? await db
+        .select({
+          ref: tickets.transactionSignature,
+          count: sql<number>`count(distinct ${tickets.id})::int`,
+        })
+        .from(tickets)
+        .where(inArray(tickets.transactionSignature, buyReferences))
+        .groupBy(tickets.transactionSignature)
+    : [];
+  const ticketCountsByRef = new Map<string, number>(
+    ticketCountRows
+      .filter((row): row is { ref: string; count: number } => typeof row.ref === "string" && row.count > 0)
+      .map((row) => [row.ref, row.count]),
+  );
   // privacy: never expose full usernames of other players in the public feed
   const mask = (u: string | null) => (u ? (u.length <= 3 ? u[0] + "**" : u.slice(0, 3) + "***") : "Unknown User");
 
-  const [roundTickets, winners, players, last24, feeQueue, ticketsSold] = await Promise.all([
+  const [roundTickets, winners, players, last24, feeQueue] = await Promise.all([
     round
       ? db
           .select({ ticket: tickets, displayName: users.displayName, username: users.username })
@@ -1922,7 +2409,7 @@ export async function getState(tierSelector?: string | number) {
           .orderBy(tickets.id)
       : Promise.resolve([]),
     db
-      .select({ round: rounds, displayName: users.displayName, username: users.username })
+      .select({ round: rounds, displayName: users.displayName, username: users.username, walletAddress: users.walletAddress })
       .from(rounds)
       .leftJoin(users, eq(users.id, rounds.winnerId))
       .where(and(
@@ -1958,11 +2445,6 @@ export async function getState(tierSelector?: string | number) {
         ),
       )
       .where(inArray(feeTransfers.status, ["accrued", "queued", "processing"])),
-    db
-      .select({ c: sql<number>`count(*)::int` })
-      .from(tickets)
-      .innerJoin(rounds, eq(tickets.roundId, rounds.id))
-      .where(inArray(rounds.status, SALES_ELIGIBLE_ROUND_STATUSES)),
   ]);
 
   if (round && (roundTickets.length !== round.sold || round.sold > round.capacity)) {
@@ -2013,8 +2495,8 @@ export async function getState(tierSelector?: string | number) {
         .orderBy(desc(tickets.id))
         .limit(50),
     ]);
-    const spinReady =
-      me.bonusSpins > 0 || !last || Date.now() - new Date(last.createdAt).getTime() >= SPIN_COOLDOWN_MS;
+    const welcomeSpinUsed = Boolean(last);
+    const spinReady = Boolean(spinKind(welcomeSpinUsed, me.bonusSpins));
     user = {
       id: me.id,
       username: me.username,
@@ -2027,6 +2509,8 @@ export async function getState(tierSelector?: string | number) {
       totalDeposited: Number(me.totalDeposited),
       payoutAddress: me.payoutAddress,
       bonusSpins: me.bonusSpins,
+      welcomeSpinUsed,
+      referralSpinUnlocks: Math.max(0, me.bonusSpins),
       tickets: myTickets.map(({ ticket, round: ticketRound }) => ({
         id: ticket.id,
         roundId: ticket.roundId,
@@ -2059,8 +2543,7 @@ export async function getState(tierSelector?: string | number) {
           ? { amount: me.pendingDepositLimit === null ? null : Number(me.pendingDepositLimit), at: new Date(me.pendingLimitAt).toISOString() }
           : null,
       canSpin: spinReady,
-      nextSpinAt:
-        spinReady || !last ? null : new Date(new Date(last.createdAt).getTime() + SPIN_COOLDOWN_MS).toISOString(),
+      nextSpinAt: null,
       deposits: myDeposits.map((d) => ({
         id: d.id,
         amount: Number(d.amountUsd),
@@ -2082,10 +2565,13 @@ export async function getState(tierSelector?: string | number) {
   }
 
   const roundTier = tiers.find((tier) => tier.id === round?.tierId);
-  const snapshotTierCode =
+  const roundTierSnapshot =
     round?.tierSnapshot && typeof round.tierSnapshot === "object" && !Array.isArray(round.tierSnapshot)
-      ? String((round.tierSnapshot as Record<string, unknown>).code ?? "")
-      : "";
+      ? (round.tierSnapshot as Record<string, unknown>)
+      : null;
+  const snapshotTierCode =
+    String(roundTierSnapshot?.code ?? "");
+  const snapshotTicketPrice = Number(roundTierSnapshot?.priceUsd);
   const roundTierCode =
     roundTier?.code ??
     (tiers.some((tier) => tier.code === snapshotTierCode) ? snapshotTierCode : "usd_1");
@@ -2106,21 +2592,20 @@ export async function getState(tierSelector?: string | number) {
     region,
     tiers,
     vault: {
-      balance: Number(financial?.balance ?? 0),
-      initialCapital: Number(financial?.initialCapital ?? 0),
-      totalFees: Number(financial?.totalFees ?? 0),
-      totalPaid: Number(financial?.totalPaid ?? 0),
-      roundsCompleted: Number(financial?.roundsCompleted ?? 0),
-      ticketsSold: Number(ticketsSold[0]?.c ?? 0),
+      balance: financial.balance,
+      vaultFloor: financial.vaultFloor,
+      wheelCashBudget: financial.wheelCashBudget,
+      initialCapital: financial.initialCapital,
+      totalFees: financial.totalFees,
+      totalPaid: financial.totalPaid,
+      roundsCompleted: financial.roundsCompleted,
+      ticketsSold: financial.ticketsSold,
       adminWallet: v?.adminWallet ?? config.adminWallet,
-      adminEarnings: Number(financial?.adminEarnings ?? 0),
-      adminPaid: Number(financial?.adminPaid ?? 0),
-      treasuryPaid: Number(financial?.treasuryPaid ?? 0),
-      ledgerStatus:
-        Number(financial?.hasVerifiedSeed ?? 0) === 0 || Number(financial?.legacyFinancialEntries ?? 0) > 0
-          ? "historical_reconciliation_required"
-          : "verified",
-      feePending: Number(feeQueue[0]?.s ?? 0),
+      adminEarnings: financial.adminEarnings,
+      adminPaid: financial.adminPaid,
+      treasuryPaid: financial.treasuryPaid,
+      ledgerStatus: financial.ledgerStatus,
+      feePending: roundMoney(Number(feeQueue[0]?.s ?? 0)),
       feePendingCount: feeQueue[0]?.c ?? 0,
     },
     round: round ? {
@@ -2130,6 +2615,10 @@ export async function getState(tierSelector?: string | number) {
       closesAt: round.closesAt ? new Date(round.closesAt).toISOString() : null,
       status: normalizeRoundStatus(round.status),
       capacity: round.capacity,
+      priceUsd:
+        Number.isFinite(snapshotTicketPrice) && snapshotTicketPrice > 0
+          ? snapshotTicketPrice
+          : null,
       sold: round.sold,
       remaining: Math.max(0, round.capacity - round.sold),
       prize: Number(round.prize),
@@ -2140,20 +2629,27 @@ export async function getState(tierSelector?: string | number) {
       tickets: roundTickets.map(({ ticket, displayName, username }) => ({
         id: ticket.id,
         serial: ticket.ticketSerial,
+        slotNumber: ticket.slotNumber,
         username: displayName ?? username ?? "Unknown User",
         kind: ticket.kind,
         mine: me ? ticket.userId === me.id : false,
       })),
     } : null,
-    winners: winners.map(({ round: w, displayName, username }) => ({
+    winners: winners.map(({ round: w, displayName, username, walletAddress }) => ({
       roundId: w.id,
       winnerName: displayName ?? username ?? "Unknown User",
+      winnerWalletAddress: walletAddress ?? null,
+      winnerAccount: username ?? displayName ?? "Unknown User",
       winningSerial: w.winningSerial ?? "-",
       prize: Number(w.prize),
       fee: Number(w.fee),
+      treasuryContribution: w.treasuryContribution === null ? null : Number(w.treasuryContribution),
+      adminGrossRevenue: w.adminGrossRevenue === null ? null : Number(w.adminGrossRevenue),
       capacity: w.capacity,
       sold: w.sold,
       drawnAt: w.drawnAt ? new Date(w.drawnAt).toISOString() : null,
+      approvedAt: w.approvedAt ? new Date(w.approvedAt).toISOString() : null,
+      settledAt: w.settledAt ? new Date(w.settledAt).toISOString() : null,
       openedAt: w.openedAt ? new Date(w.openedAt).toISOString() : null,
       seedHash: w.seedHash,
       serverSeed: w.serverSeed,
@@ -2173,6 +2669,10 @@ export async function getState(tierSelector?: string | number) {
       user: mask(username),
       amount: Math.abs(Number(r.amount)),
       at: new Date(r.createdAt).toISOString(),
+      roundId: r.roundId,
+      ...(r.type === "ticket_buy" && r.reference && ticketCountsByRef.has(r.reference)
+        ? { ticketCount: ticketCountsByRef.get(r.reference) }
+        : {}),
     })),
     user,
   };

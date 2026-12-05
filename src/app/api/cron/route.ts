@@ -1,7 +1,9 @@
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { runAutomation } from "@/lib/automation";
 import { config } from "@/lib/config";
+import { rateLimit } from "@/lib/ratelimit";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -26,6 +28,8 @@ export async function GET(req: NextRequest) {
     );
   }
   try {
+    assertLiveDbMutationsAllowed();
+    await rateLimit("automation-cron", "global", 1, 45);
     const result = await runAutomation("cron");
     return NextResponse.json({ ok: true, ...result });
   } catch (e) {

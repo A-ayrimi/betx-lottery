@@ -1,5 +1,10 @@
 import { intlTags, isLocale, type Locale } from "@/i18n/config";
 
+export const LTR_ISOLATE: React.CSSProperties = {
+  direction: "ltr",
+  unicodeBidi: "isolate",
+};
+
 const LOCALIZED_DIGITS: Partial<Record<Locale, string[]>> = {
   fa: ["۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"],
   ar: ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"],
@@ -37,18 +42,43 @@ export const formatPercent = (ratio: number, locale: Locale, options?: Intl.Numb
 /** Base amount formatting always uses Latin digits; usd() localizes display. */
 export const money = (n: number | string, _locale?: Locale) =>
   Number(n).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
+    minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   });
 
 export function usd(n: number | string, locale: Locale) {
   const amount = locale === "fa"
-    ? formatNumber(n, "fa", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    ? formatNumber(n, "fa", { minimumFractionDigits: 0, maximumFractionDigits: 2 })
     : money(n, locale);
   return locale === "fa" ? `${amount} دلار` : `$${amount}`;
 }
 
+export function signedUsd(n: number | string, locale: Locale) {
+  const value = Number(n);
+  return `${value >= 0 && !Object.is(value, -0) ? "+" : ""}${usd(value, locale)}`;
+}
+
+export function formatLtrDate(iso: string | null | undefined) {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "UTC",
+  }).format(date);
+}
+
 export const formatCurrency = (n: number | string, locale: Locale) => usd(n, locale);
+
+export const USD_LTR_PROPS = {
+  dir: "ltr" as const,
+  style: LTR_ISOLATE,
+};
 
 const DURATION_UNITS: Record<Locale, { day: string; hour: string; minute: string }> = {
   en: { day: "d", hour: "h", minute: "m" },

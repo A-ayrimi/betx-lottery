@@ -1,3 +1,4 @@
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
@@ -10,6 +11,8 @@ import { readinessChecks } from "@/lib/readiness";
 import { getTreasuryOnchain } from "@/lib/onchain";
 import { isMaintenanceMode } from "@/lib/gameConfig";
 import { assertLegacyPermission, phase2Readiness } from "@/lib/phase2Policy";
+import { rateLimit } from "@/lib/ratelimit";
+import { parseJson, adminAutomationSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -40,7 +43,8 @@ export async function POST(req: NextRequest) {
   if (isMaintenanceMode()) {
     return NextResponse.json({ ok: false, code: "maintenance", status: "MAINTENANCE", error: "Maintenance mode is active. Admin automation execution is disabled." }, { status: 503 });
   }
-  const body = await req.json().catch(() => ({}));
+  await rateLimit("automation-admin", auth.actor, 5);
+  const body = parseJson(adminAutomationSchema, await req.json().catch(() => ({})));
   if (body.action === "evaluate") {
     const cfg = payoutConfig();
     const pending = await db.select().from(withdrawals).where(eq(withdrawals.status, "pending")).limit(50);

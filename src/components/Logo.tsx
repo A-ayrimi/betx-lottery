@@ -79,7 +79,7 @@ export function Logo({
             dir="ltr"
             className="mt-1 font-display text-[9px] tracking-[0.42em] text-emerald-300/70"
           >
-            LUCKY POOL
+            BETX
           </span>
         </span>
       ) : null}

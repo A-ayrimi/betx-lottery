@@ -2,7 +2,8 @@
 
 import type { Locale } from "@/i18n/config";
 import { useI18n } from "@/i18n/client";
-import { formatNumber, formatPercent, usd } from "@/lib/format";
+import { formatNumber, usd } from "@/lib/format";
+import { payoutShareTokens } from "@/lib/payoutShares";
 import { useApp } from "@/components/AppProvider";
 
 type PayoutTier = {
@@ -11,6 +12,7 @@ type PayoutTier = {
   prize: number | string;
   treasury: number | string;
   admin: number | string;
+  minimumParticipants?: number | string;
   prizePercentage?: number | string;
   treasuryPercentage?: number | string;
   adminPercentage?: number | string;
@@ -34,9 +36,8 @@ export function payoutVars(tier: PayoutTier | null | undefined, locale: Locale) 
     winner: usd(prize, locale),
     treasury: usd(treasury, locale),
     admin: usd(admin, locale),
-    prizePct: formatPercent(prizePct / 100, locale),
-    treasuryPct: formatPercent(treasuryPct / 100, locale),
-    adminPct: formatPercent(adminPct / 100, locale),
+    minimumParticipants: formatNumber(Number(tier?.minimumParticipants ?? 1), locale),
+    ...payoutShareTokens(prize, treasury, admin, prizePct, treasuryPct, adminPct),
   };
 }
 

@@ -32,7 +32,13 @@ export function isPreviewFallbackEnabled(): boolean {
 }
 
 export function previewState(nowMs = Date.now()) {
-  return createPreviewState("en", nowMs);
+  const state = createPreviewState("en", nowMs);
+  const maintenance = publicConfig().maintenanceMode;
+  if (maintenance === state.config.maintenanceMode) return state;
+  return {
+    ...state,
+    config: { ...state.config, maintenance, maintenanceMode: maintenance },
+  };
 }
 
 export function previewProgress(nowMs = Date.now()) {
@@ -45,7 +51,7 @@ export function previewRoundState(tierCode?: string, nowMs = Date.now()) {
   const tier = tierCode
     ? tiers.find((item) => item.code === tierCode) ?? tiers[0]
     : tiers[0];
-  const candles = state.candles.length ? state.candles : previewVaultCandles("24h", nowMs);
+  const candles = state.candles.length ? state.candles : previewVaultCandles("5m", nowMs);
   if (!tier) return { round: null, tiers, candles };
 
   const sold = previewProgress(nowMs).find((item) => item.code === tier.code)?.sold ?? 0;
@@ -57,6 +63,7 @@ export function previewRoundState(tierCode?: string, nowMs = Date.now()) {
       id: tier.id,
       tierId: tier.id,
       tierCode: tier.code,
+      priceUsd: tier.priceUsd,
       capacity: tier.capacity,
       sold,
       remaining: Math.max(0, tier.capacity - sold),
@@ -89,7 +96,7 @@ export function previewTicketBySerial(serial: string, nowMs = Date.now()): Ticke
   const state = previewState(nowMs);
   for (const tier of state.tiers) {
     const round = previewRoundState(tier.code, nowMs).round;
-    const ticket = round?.tickets.find((item) => item.serial === serial);
+    const ticket = round?.tickets.find((item: { serial: string }) => item.serial === serial);
     if (!round || !ticket) continue;
     return {
       serial,

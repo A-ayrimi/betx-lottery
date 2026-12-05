@@ -37,7 +37,7 @@ export function GET() {
           BETX
         </div>
         <div style={{ display: "flex", marginTop: 18, fontSize: 30, color: "#c7f27a" }}>
-          Transparent draws. One ticket. One chance.
+          Every choice, with transparency.
         </div>
         <div style={{ display: "flex", marginTop: 10, fontSize: 24, color: "#8ea39a" }}>
           SPL-USDC on Solana

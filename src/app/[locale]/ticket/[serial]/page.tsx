@@ -11,6 +11,16 @@ import { isTicketSerial } from "@/lib/ticketSerial";
 
 export const dynamic = "force-dynamic";
 
+function safeDecodeSerial(serial: unknown): string {
+  const raw = Array.isArray(serial) ? serial[0] : serial;
+  if (typeof raw !== "string") return "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export default async function TicketPage({ params }: PageProps<"/[locale]/ticket/[serial]">) {
   const { locale, serial } = await params;
   if (!isLocale(locale)) notFound();
@@ -19,7 +29,7 @@ export default async function TicketPage({ params }: PageProps<"/[locale]/ticket
   const v = d.verification;
   const home = `/${locale}`;
   let ticket = null;
-  const decoded = decodeURIComponent(serial);
+  const decoded = safeDecodeSerial(serial);
   if (isPreviewFallbackEnabled() && isTicketSerial(decoded)) {
     ticket = previewTicketBySerial(decoded);
   }
@@ -47,9 +57,14 @@ export default async function TicketPage({ params }: PageProps<"/[locale]/ticket
 
   return (
     <main dir={dirOf(locale)} lang={locale} className="mx-auto min-h-screen max-w-3xl px-4 py-12 text-start sm:px-6">
-      <Link href={home} className="focus-ring inline-block rounded-lg">
-        <Logo />
-      </Link>
+      <div className="flex items-center justify-between gap-4">
+        <Link href={home} className="focus-ring inline-block rounded-lg">
+          <Logo />
+        </Link>
+        <Link href={home} className="focus-ring text-sm text-mint hover:text-white">
+          {d.pwa.installBack}
+        </Link>
+      </div>
       <p className="micro mt-10 text-neon-2">{v.kicker}</p>
       <h1 className="mt-3 text-3xl font-black text-white">{d.ticket.title}</h1>
 

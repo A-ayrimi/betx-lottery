@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import bs58 from "bs58";
-import { isValidSolanaAddress } from "@/lib/solana";
+import { isValidSolanaAddress } from "@/lib/solanaValidation";
 import {
   clearDemoSession,
   DEMO_WALLET_ADDRESS,
@@ -80,27 +80,58 @@ function extractPubkey(provider: SolanaProvider | null): string | null {
   return isValidSolanaAddress(clean) ? clean : null;
 }
 
-function getInjectedSolanaProviders(): SolanaProvider[] {
-  if (typeof window === "undefined") return [];
-  const w = window as unknown as {
-    solana?: SolanaProvider & { providers?: SolanaProvider[] };
-    phantom?: { solana?: SolanaProvider };
-    trustwallet?: { solana?: SolanaProvider };
-    okxwallet?: { solana?: SolanaProvider };
-    bitkeep?: { solana?: SolanaProvider };
-    bitget?: { solana?: SolanaProvider };
-  };
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
 
-  const list: SolanaProvider[] = [];
-  if (Array.isArray(w.solana?.providers)) {
-    list.push(...w.solana.providers);
+function readGlobal(key: string): Record<string, unknown> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const value = (window as unknown as Record<string, unknown>)[key];
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
   }
-  if (w.phantom?.solana) list.push(w.phantom.solana);
-  if (w.trustwallet?.solana) list.push(w.trustwallet.solana);
-  if (w.okxwallet?.solana) list.push(w.okxwallet.solana);
-  if (w.bitkeep?.solana) list.push(w.bitkeep.solana);
-  if (w.bitget?.solana) list.push(w.bitget.solana);
-  if (w.solana) list.push(w.solana);
+}
+
+function readNested(container: Record<string, unknown> | null, key: string): Record<string, unknown> | null {
+  if (!container) return null;
+  try {
+    const value = container[key];
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function asProvider(value: unknown): SolanaProvider | null {
+  if (!isRecord(value) || typeof value.connect !== "function") return null;
+  return value as unknown as SolanaProvider;
+}
+
+function getInjectedSolanaProviders(): SolanaProvider[] {
+  const solana = readGlobal("solana");
+  const list: SolanaProvider[] = [];
+
+  const injected = readNested(solana, "providers");
+  if (injected) {
+    for (const value of Object.values(injected)) {
+      const provider = asProvider(value);
+      if (provider) list.push(provider);
+    }
+  }
+  if (Array.isArray(solana?.providers)) {
+    for (const value of solana.providers) {
+      const provider = asProvider(value);
+      if (provider) list.push(provider);
+    }
+  }
+  for (const key of ["phantom", "trustwallet", "okxwallet", "bitkeep", "bitget"]) {
+    const provider = asProvider(readNested(readGlobal(key), "solana") as unknown);
+    if (provider) list.push(provider);
+  }
+  const direct = asProvider(solana as unknown);
+  if (direct) list.push(direct);
 
   return Array.from(new Set(list));
 }

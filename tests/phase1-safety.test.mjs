@@ -80,7 +80,7 @@ test("mutation libraries use the centralized maintenance guard", async () => {
     "../src/lib/depositReservations.ts",
   ]) {
     const source = await read(path);
-    assert.match(source, /assertMutationsOpen/);
+    assert.match(source, /assertMutationsOpen|assertLiveDbMutationsAllowed/);
     assert.doesNotMatch(source, /function assertMutationsOpen\(\)/);
   }
 
@@ -106,7 +106,7 @@ test("mutation libraries use the centralized maintenance guard", async () => {
     assert.match(store, new RegExp(`export async function ${name}\\([\\s\\S]{0,220}?assertMutationsOpen\\(\\)`));
   }
   for (const name of ["createTier", "updateTier", "setTierStatus"]) {
-    assert.match(tierAdmin, new RegExp(`export async function ${name}\\([\\s\\S]{0,220}?assertMutationsOpen\\(\\)`));
+    assert.match(tierAdmin, new RegExp(`export async function ${name}\\([\\s\\S]{0,220}?(assertMutationsOpen|assertLiveDbMutationsAllowed)\\(\\)`));
   }
 });
 

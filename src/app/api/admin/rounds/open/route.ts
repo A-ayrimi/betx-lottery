@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminRole } from "@/lib/admin";
 import { handleError, maintenanceBlocked } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { openAdminRound } from "@/lib/store";
 import { assertLegacyPermission } from "@/lib/phase2Policy";
+import { parseJson, adminRoundOpenSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -15,14 +17,9 @@ export async function POST(req: NextRequest) {
   const blocked = maintenanceBlocked();
   if (blocked) return blocked;
   try {
-    const body = await req.json().catch(() => ({}));
-    const selector = body.tierId ?? body.tierCode;
-    const tierSelector =
-      typeof selector === "number"
-        ? selector
-        : typeof selector === "string" && selector.trim()
-          ? selector.trim().slice(0, 64)
-          : undefined;
+    assertLiveDbMutationsAllowed();
+    const body = parseJson(adminRoundOpenSchema, await req.json().catch(() => ({})));
+    const tierSelector = body.tierId ?? body.tierCode;
     const round = await openAdminRound(auth.actor, tierSelector);
     return NextResponse.json({
       ok: true,

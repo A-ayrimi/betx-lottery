@@ -112,6 +112,28 @@ function AdminInner() {
       setErr(`Paid OK ${sent.txid}`);
       await load(token);
     } catch (e) {
+      await load(token);
+      setErr(walletErrorMessage(e));
+    } finally {
+      setPaying(null);
+    }
+  };
+
+  const reconcileWithdrawal = async (id: number) => {
+    setPaying(id);
+    setErr("");
+    try {
+      const res = await fetch("/api/admin/withdrawals/pay", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-token": token },
+        body: JSON.stringify({ step: "reconcile", id }),
+      });
+      const result = await res.json();
+      if (!res.ok || !result.ok) throw new Error(result.error || "Unable to confirm payout");
+      await load(token);
+      setErr(`Payout confirmed ${result.txid}`);
+    } catch (e) {
+      await load(token);
       setErr(walletErrorMessage(e));
     } finally {
       setPaying(null);
@@ -216,7 +238,20 @@ function AdminInner() {
                 </div>
                 <p dir="ltr" className="font-display mt-2 break-all text-[12px] text-neon-2">{w.address}</p>
                 {w.reviewReason ? <p className="mt-1 text-[12px] text-foil">Review: {w.reviewReason}</p> : null}
-                {w.status === "processing" ? <p className="mt-1 text-[12px] text-neon-2">Auto payout in flight — confirming on-chain…</p> : null}
+                {w.status === "processing" ? (
+                  <>
+                    <p className="mt-1 text-[12px] text-neon-2">Payout reserved — verifying this transaction. Do not submit another payout.</p>
+                    {w.txHash ? (
+                      <button
+                        onClick={() => reconcileWithdrawal(w.id)}
+                        disabled={paying !== null}
+                        className="mt-3 rounded-lg border border-neon/40 px-4 py-2 text-sm text-neon-2 disabled:opacity-50"
+                      >
+                        {paying === w.id ? "Checking confirmation…" : "Check this transaction"}
+                      </button>
+                    ) : null}
+                  </>
+                ) : null}
                 {w.status === "pending" ? (
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button

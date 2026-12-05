@@ -422,6 +422,32 @@ function parseSignedTransactionBytes(signedTx: unknown): Uint8Array | null {
   return null;
 }
 
+export function getSolanaSignedTransactionSignature(
+  signedTx: unknown,
+): string | null {
+  const rawBytes = parseSignedTransactionBytes(signedTx);
+  if (!rawBytes?.length) return null;
+
+  try {
+    const transaction = Transaction.from(rawBytes);
+    if (transaction.signature?.some((byte) => byte !== 0)) {
+      return bs58.encode(transaction.signature);
+    }
+  } catch {
+    // Try the versioned transaction format below.
+  }
+
+  try {
+    const transaction = VersionedTransaction.deserialize(rawBytes);
+    const signature = transaction.signatures[0];
+    if (signature?.some((byte) => byte !== 0)) return bs58.encode(signature);
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 export async function broadcastSolanaSignedTransaction(
   signedTx: unknown
 ): Promise<{ ok: boolean; txid?: string; error?: string }> {
@@ -459,6 +485,21 @@ export async function broadcastSolanaSignedTransaction(
       error: err instanceof Error ? err.message : "Failed to broadcast Solana tx",
     };
   }
+}
+
+export async function verifySolanaTxStatus(
+  txHash: string,
+): Promise<"confirmed" | "failed" | "pending"> {
+  if (!isValidSolanaTxSignature(txHash)) return "failed";
+  const conn = getSolanaConnection();
+  const res = await conn.getSignatureStatus(txHash, { searchTransactionHistory: true });
+  const status = res?.value;
+  if (!status) return "pending";
+  if (status.err) return "failed";
+  if (status.confirmationStatus === "confirmed" || status.confirmationStatus === "finalized") {
+    return "confirmed";
+  }
+  return "pending";
 }
 
 export function solanaExplorerTxUrl(txid: string): string {

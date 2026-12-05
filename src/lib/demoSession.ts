@@ -1,13 +1,94 @@
-﻿import type { AppState, DrawResult, UserState } from "./types.ts";
+import type { AppState, DrawResult, UserState } from "./types.ts";
 import type { VaultCandle } from "./vaultCandles.ts";
 import { previewVaultCandles } from "./previewCandles.ts";
+import { roundMoney } from "./tierAccounting.ts";
+import { resolveTicketSlots } from "./ticketSlots.ts";
 import { winnerAmountsForTier } from "./tierMath.ts";
 import { WHEEL_SECTORS } from "./wheel.ts";
+import { parseWheelMoneyToCents, resolveWheelPayout, wheelSurplusCents } from "./wheelFinance.ts";
+import {
+  bindWalletReferral,
+  consumeSpin,
+  creditReferralPurchase,
+  loadWheelSpinLedger,
+  saveWheelSpinLedger,
+  spinQuotaFor,
+  walletReferralCode,
+} from "./wheelSpinRules.ts";
 
 export const DEMO_WALLET_ADDRESS = "SOL_DEMO_WALLET_9999";
+export const DEMO_REFERRED_WALLET_ADDRESS = "SOL_DEMO_REFERRED_WALLET_1111";
 export const DEMO_TREASURY_ADDRESS = "SOL_DEMO_TREASURY_9999";
 export const DEMO_SESSION_KEY = "betx_demo_session_v1";
-export const DEMO_STARTING_BALANCE = 100;
+export const DEMO_DRAW_PROOF_KEY = "betx_demo_draw_proof_v1";
+export const DEMO_DRAW_SEED = "DEMO-ONLY-SEED-v1";
+export const DEMO_STARTING_BALANCE = 10000;
+
+export function demoVaultFloor(vault: AppState["vault"]): number {
+  return roundMoney(Math.max(0, vault.vaultFloor ?? vault.initialCapital));
+}
+
+export function demoVaultAfterDraw(
+  vault: AppState["vault"],
+  treasuryContribution: number,
+): AppState["vault"] {
+  const nextFloor = roundMoney(demoVaultFloor(vault) + Math.max(0, treasuryContribution));
+  return {
+    ...vault,
+    vaultFloor: nextFloor,
+    balance: roundMoney(Math.max(vault.balance, nextFloor)),
+  };
+}
+
+export type DemoDrawProof = {
+  version: 1;
+  roundId: number;
+  seed: string;
+  serials: string[];
+  winningSerial: string;
+  index: number;
+  winnerName?: string;
+  winnerWalletAddress?: string | null;
+  winnerAccount?: string | null;
+};
+
+export function demoDrawIndex(roundId: number, serials: readonly string[]): number {
+  if (serials.length === 0) return 0;
+  let hash = 2166136261;
+  const input = `${DEMO_DRAW_SEED}:${roundId}:${serials.join(",")}`;
+  for (let index = 0; index < input.length; index++) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0) % serials.length;
+}
+
+export function saveDemoDrawProof(proof: DemoDrawProof) {
+  window.localStorage.setItem(DEMO_DRAW_PROOF_KEY, JSON.stringify(proof));
+}
+
+export function loadDemoDrawProof(roundId: number): DemoDrawProof | null {
+  const raw = window.localStorage.getItem(DEMO_DRAW_PROOF_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<DemoDrawProof>;
+    if (
+      parsed.version !== 1 ||
+      parsed.roundId !== roundId ||
+      typeof parsed.seed !== "string" ||
+      !Array.isArray(parsed.serials) ||
+      typeof parsed.winningSerial !== "string" ||
+      typeof parsed.index !== "number"
+    ) {
+      window.localStorage.removeItem(DEMO_DRAW_PROOF_KEY);
+      return null;
+    }
+    return parsed as DemoDrawProof;
+  } catch {
+    window.localStorage.removeItem(DEMO_DRAW_PROOF_KEY);
+    return null;
+  }
+}
 
 const DEMO_TIER_CONFIG = [
   { id: 1, code: "starter_1", name: "Starter $1", displayOrder: 1, priceUsd: 1, capacity: 50, prizePercentage: 75, treasuryPercentage: 15, adminPercentage: 10, prize: 37.5, treasury: 7.5, admin: 5 },
@@ -59,6 +140,7 @@ export function previewTicketsForTier(tierCode: string, sold: number) {
   return Array.from({ length: count }, (_, index) => ({
     id: -(index + 1),
     serial: previewTicketSerial(tier?.id ?? 1, index + 1),
+    slotNumber: index + 1,
     username: "Preview User",
     kind: "paid" as const,
     mine: false,
@@ -70,12 +152,18 @@ export function previewWinners(nowMs = Date.now()) {
     {
       roundId: 101,
       winnerName: "Preview Winner",
+      winnerWalletAddress: "PREVIEW111111111111111111111111111111111",
+      winnerAccount: "preview_winner",
       winningSerial: previewTicketSerial(101, 3),
       prize: 37.5,
       fee: 12.5,
+      treasuryContribution: 7.5,
+      adminGrossRevenue: 5,
       capacity: 50,
       sold: 50,
       drawnAt: new Date(nowMs - 2 * 3_600_000).toISOString(),
+      approvedAt: null,
+      settledAt: null,
       openedAt: new Date(nowMs - 3 * 3_600_000).toISOString(),
       seedHash: "PREVIEW-ONLY",
       serverSeed: null,
@@ -85,12 +173,18 @@ export function previewWinners(nowMs = Date.now()) {
     {
       roundId: 100,
       winnerName: "Preview Player",
+      winnerWalletAddress: "PREVIEW222222222222222222222222222222222",
+      winnerAccount: "preview_player",
       winningSerial: previewTicketSerial(100, 7),
       prize: 150,
       fee: 30,
+      treasuryContribution: 30,
+      adminGrossRevenue: 20,
       capacity: 40,
       sold: 40,
       drawnAt: new Date(nowMs - 9 * 3_600_000).toISOString(),
+      approvedAt: null,
+      settledAt: null,
       openedAt: new Date(nowMs - 10 * 3_600_000).toISOString(),
       seedHash: "PREVIEW-ONLY",
       serverSeed: null,
@@ -100,12 +194,18 @@ export function previewWinners(nowMs = Date.now()) {
     {
       roundId: 99,
       winnerName: "Preview Member",
+      winnerWalletAddress: "PREVIEW333333333333333333333333333333333",
+      winnerAccount: "preview_member",
       winningSerial: previewTicketSerial(99, 5),
       prize: 225,
       fee: 45,
+      treasuryContribution: 45,
+      adminGrossRevenue: 30,
       capacity: 30,
       sold: 30,
       drawnAt: new Date(nowMs - 26 * 3_600_000).toISOString(),
+      approvedAt: null,
+      settledAt: null,
       openedAt: new Date(nowMs - 27 * 3_600_000).toISOString(),
       seedHash: "PREVIEW-ONLY",
       serverSeed: null,
@@ -118,7 +218,7 @@ export function previewWinners(nowMs = Date.now()) {
 export function previewActivity(nowMs = Date.now()) {
   return [
     { id: -1, type: "ticket_buy" as const, user: "Preview User", amount: 25, at: new Date(nowMs - 4 * 60_000).toISOString() },
-    { id: -2, type: "prize" as const, user: "Preview Winner", amount: 37.5, at: new Date(nowMs - 2 * 3_600_000).toISOString() },
+    { id: -2, type: "prize" as const, user: "Preview Winner", amount: 37.5, roundId: 101, at: new Date(nowMs - 2 * 3_600_000).toISOString() },
     { id: -3, type: "ticket_buy" as const, user: "Preview Player", amount: 10, at: new Date(nowMs - 5 * 3_600_000).toISOString() },
   ];
 }
@@ -129,10 +229,83 @@ interface StoredDemoSession {
   state: DemoAppState;
 }
 
-type DemoAppState = Omit<AppState, "round"> & { round: NonNullable<AppState["round"]> };
+type DemoAppState = Omit<AppState, "5m"> & {
+  round: NonNullable<AppState["round"]>;
+  demoTierRounds: Record<string, NonNullable<AppState["round"]>>;
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function demoRoundForTier(tierCode: string, roundId: number, nowMs = Date.now()): NonNullable<AppState["round"]> {
+  const tier = DEMO_TIER_CONFIG.find((item) => item.code === tierCode) ?? DEMO_STARTER_TIER;
+  return {
+    id: roundId,
+    tierId: tier.id,
+    tierCode: tier.code,
+    closesAt: new Date(nowMs + 72 * 3600 * 1000).toISOString(),
+    status: "OPEN",
+    capacity: tier.capacity,
+    priceUsd: tier.priceUsd,
+    sold: 0,
+    remaining: tier.capacity,
+    prize: tier.prize,
+    fee: tier.treasury,
+    treasuryContribution: tier.treasury,
+    adminGrossRevenue: tier.admin,
+    seedHash: "DEMO-ONLY",
+    tickets: [],
+  };
+}
+
+function normalizeDemoTickets(
+  tickets: NonNullable<AppState["round"]>["tickets"],
+): NonNullable<AppState["round"]>["tickets"] {
+  return tickets.map((ticket, index) => ({
+    ...ticket,
+    slotNumber: Number.isSafeInteger(ticket.slotNumber) ? ticket.slotNumber : index + 1,
+  }));
+}
+
+function demoTierRoundsFromState(state: Record<string, unknown>, nowMs = Date.now()): Record<string, NonNullable<AppState["round"]>> {
+  const raw = isRecord(state.demoTierRounds) ? state.demoTierRounds : null;
+  const rounds: Record<string, NonNullable<AppState["round"]>> = {};
+  for (const tier of DEMO_TIER_CONFIG) {
+    const value = raw?.[tier.code];
+    if (isRecord(value) && typeof value.id === "number" && typeof value.sold === "number" && Array.isArray(value.tickets)) {
+      rounds[tier.code] = {
+        ...demoRoundForTier(tier.code, value.id, nowMs),
+        ...value,
+        tierId: tier.id,
+        tierCode: tier.code,
+        capacity: tier.capacity,
+        prize: tier.prize,
+        fee: tier.treasury,
+        treasuryContribution: tier.treasury,
+        adminGrossRevenue: tier.admin,
+        remaining: Math.max(0, tier.capacity - Number(value.sold)),
+        tickets: normalizeDemoTickets(value.tickets as NonNullable<AppState["round"]>["tickets"]),
+      } as NonNullable<AppState["round"]>;
+      continue;
+    }
+    rounds[tier.code] = demoRoundForTier(tier.code, tier.id, nowMs);
+  }
+  const round = isRecord(state.round) ? state.round : null;
+  const roundTier = typeof round?.tierCode === "string" ? round.tierCode : DEMO_STARTER_TIER.code;
+  if (round && rounds[roundTier]) {
+    const roundTickets = Array.isArray(round.tickets)
+      ? normalizeDemoTickets(round.tickets as NonNullable<AppState["round"]>["tickets"])
+      : rounds[roundTier].tickets;
+    rounds[roundTier] = {
+      ...rounds[roundTier],
+      ...round,
+      tickets: roundTickets,
+      tierId: DEMO_TIER_CONFIG.find((tier) => tier.code === roundTier)?.id ?? DEMO_STARTER_TIER.id,
+      tierCode: roundTier,
+    } as NonNullable<AppState["round"]>;
+  }
+  return rounds;
 }
 
 function isDemoState(value: unknown): value is DemoAppState {
@@ -158,8 +331,7 @@ export function isPreviewAppState(state: AppState | null | undefined): boolean {
   return Boolean(
     state &&
       !state.config.live &&
-      state.round?.seedHash === "PREVIEW-ONLY" &&
-      state.vault.ledgerStatus === "demo",
+      state.round?.seedHash === "PREVIEW-ONLY",
   );
 }
 
@@ -183,7 +355,26 @@ export function loadDemoSession(): StoredDemoSession | null {
     window.localStorage.removeItem(DEMO_SESSION_KEY);
     return null;
   }
-  return { version: 1, address: DEMO_WALLET_ADDRESS, state: parsed.state };
+  const rawState = parsed.state as Record<string, unknown>;
+  const vault = parsed.state.vault as AppState["vault"];
+  const floor = roundMoney(Math.max(0, vault.vaultFloor ?? vault.initialCapital));
+  const demoTierRounds = demoTierRoundsFromState(rawState, Date.now());
+  const activeTierCode =
+    typeof (rawState.round as Record<string, unknown> | undefined)?.tierCode === "string"
+      ? ((rawState.round as Record<string, unknown>).tierCode as string)
+      : DEMO_STARTER_TIER.code;
+  const normalized: DemoAppState = {
+    ...parsed.state,
+    demoTierRounds,
+    round: demoTierRounds[activeTierCode] ?? demoTierRounds[DEMO_STARTER_TIER.code],
+    vault: {
+      ...vault,
+      vaultFloor: floor,
+      balance: roundMoney(Math.max(vault.balance, floor)),
+      wheelCashBudget: roundMoney(Math.max(0, vault.wheelCashBudget ?? 0)),
+    },
+  };
+  return { version: 1, address: DEMO_WALLET_ADDRESS, state: normalized };
 }
 
 export function saveDemoSession(state: DemoAppState) {
@@ -198,8 +389,18 @@ export function clearDemoSession() {
   window.localStorage.removeItem(DEMO_SESSION_KEY);
 }
 
+function seedDemoReferralLedger(walletAddress: string) {
+  const ledger = loadWheelSpinLedger();
+  const seeded = bindWalletReferral(ledger, walletAddress, DEMO_REFERRED_WALLET_ADDRESS);
+  const next = seeded.ok ? seeded.ledger : ledger;
+  saveWheelSpinLedger(next);
+  return next;
+}
+
 export function createDemoState(walletAddress: string | null = null, locale = "en", nowMs = Date.now()): DemoAppState {
   const now = new Date(nowMs).toISOString();
+  if (walletAddress) seedDemoReferralLedger(walletAddress);
+  const quota = spinQuotaFor(loadWheelSpinLedger(), walletAddress);
   const user: UserState | null = walletAddress
     ? {
         id: 0,
@@ -208,18 +409,20 @@ export function createDemoState(walletAddress: string | null = null, locale = "e
         telegram: null,
         telegramLinked: false,
         walletAddress,
-        referralCode: "DEMO9999",
+        referralCode: walletReferralCode(walletAddress),
         balance: DEMO_STARTING_BALANCE,
         totalDeposited: DEMO_STARTING_BALANCE,
         payoutAddress: walletAddress,
-        bonusSpins: 0,
+        bonusSpins: quota.referralUnlocks,
         tickets: [],
         locale,
         termsAccepted: true,
         selfExcludedUntil: null,
         depositLimit: null,
         pendingLimit: null,
-        canSpin: true,
+        welcomeSpinUsed: quota.welcomeUsed,
+        referralSpinUnlocks: quota.referralUnlocks,
+        canSpin: quota.canSpin,
         nextSpinAt: null,
         deposits: [
           {
@@ -236,6 +439,10 @@ export function createDemoState(walletAddress: string | null = null, locale = "e
       }
     : null;
 
+  const demoTierRounds = Object.fromEntries(
+    DEMO_TIER_CONFIG.map((tier) => [tier.code, demoRoundForTier(tier.code, tier.id, nowMs)]),
+  ) as Record<string, NonNullable<AppState["round"]>>;
+  const activeTierCode = DEMO_STARTER_TIER.code;
   return {
     config: {
       company: "BETX",
@@ -270,8 +477,11 @@ export function createDemoState(walletAddress: string | null = null, locale = "e
     },
     region: { country: null, blocked: false },
     tiers: DEMO_TIERS,
+    demoTierRounds,
     vault: {
       balance: 20,
+      vaultFloor: 20,
+      wheelCashBudget: 0,
       initialCapital: 20,
       totalFees: 0,
       totalPaid: 0,
@@ -281,26 +491,11 @@ export function createDemoState(walletAddress: string | null = null, locale = "e
       adminWallet: DEMO_TREASURY_ADDRESS,
       adminEarnings: 0,
       adminPaid: 0,
-      ledgerStatus: "demo",
+      ledgerStatus: "verified",
       feePending: 0,
       feePendingCount: 0,
     },
-    round: {
-      id: 1,
-      tierId: 1,
-      tierCode: "starter_1",
-      closesAt: new Date(nowMs + 72 * 3600 * 1000).toISOString(),
-      status: "OPEN",
-      capacity: 50,
-      sold: 0,
-      remaining: 50,
-      prize: 37.5,
-      fee: 7.5,
-      treasuryContribution: 7.5,
-      adminGrossRevenue: 5,
-      seedHash: "DEMO-ONLY",
-      tickets: [],
-    },
+    round: demoTierRounds[activeTierCode],
     winners: [],
     leaderboard: user
       ? [{ username: user.username, displayName: user.displayName, tickets: 0, won: 0 }]
@@ -311,48 +506,71 @@ export function createDemoState(walletAddress: string | null = null, locale = "e
   };
 }
 
-export function createPreviewState(locale = "en", nowMs = Date.now()): DemoAppState & { candles: VaultCandle[] } {
-  const base = createDemoState(null, locale, nowMs);
+export function createPreviewState(locale = "en", nowMs = 0): DemoAppState & { candles: VaultCandle[] } {
+  const effectiveNowMs = nowMs > 0 ? nowMs : Date.UTC(2026, 0, 1, 0, 0, 0);
+  const base = createDemoState(null, locale, effectiveNowMs);
   const sold = PREVIEW_TIER_SALES.starter_1 ?? 0;
+  const vaultBalance = base.vault.balance;
+  const initialCapital = base.vault.initialCapital;
+  const vaultFloor = roundMoney(Math.max(initialCapital, base.vault.vaultFloor));
+  const candles = previewVaultCandles("5m", effectiveNowMs, { current: vaultBalance, initial: initialCapital, floor: vaultFloor });
+  const settledWinners = previewWinners(effectiveNowMs);
+  const settledTreasury = settledWinners.reduce((sum, winner) => sum + winner.treasuryContribution, 0);
+  const settledAdmin = settledWinners.reduce((sum, winner) => sum + winner.adminGrossRevenue, 0);
+  const settledPrizes = settledWinners.reduce((sum, winner) => sum + winner.prize, 0);
+  const settledTickets = settledWinners.reduce((sum, winner) => sum + (winner.sold ?? winner.capacity), 0);
+  const round = (value: number) => Math.round(value * 100) / 100;
+  const demoTierRounds = Object.fromEntries(
+    DEMO_TIER_CONFIG.map((tier) => {
+      const tierSold = PREVIEW_TIER_SALES[tier.code] ?? 0;
+      return [
+        tier.code,
+        {
+          ...demoRoundForTier(tier.code, tier.id, effectiveNowMs),
+          sold: tierSold,
+          remaining: Math.max(0, tier.capacity - tierSold),
+          seedHash: "PREVIEW-ONLY",
+          tickets: previewTicketsForTier(tier.code, tierSold),
+        },
+      ];
+    }),
+  ) as Record<string, NonNullable<AppState["round"]>>;
   return {
     ...base,
-    candles: previewVaultCandles("24h", nowMs),
+    candles,
+    demoTierRounds,
     config: {
       ...base.config,
       live: false,
-      maintenance: true,
-      maintenanceMode: true,
+      maintenance: false,
+      maintenanceMode: false,
       paymentsEnabled: false,
     },
     vault: {
       ...base.vault,
-      balance: 12840,
-      initialCapital: 20,
-      totalFees: 6420,
-      totalPaid: 0,
-      treasuryPaid: 0,
-      roundsCompleted: 148,
-      ticketsSold: 1840,
-      adminEarnings: 1284,
+      balance: round(Math.max(vaultBalance, vaultFloor)),
+      vaultFloor,
+      wheelCashBudget: round(Math.max(0, base.vault.wheelCashBudget)),
+      initialCapital: round(initialCapital),
+      totalFees: round(settledTreasury),
+      totalPaid: round(settledPrizes),
+      treasuryPaid: round(settledTreasury),
+      roundsCompleted: settledWinners.length,
+      ticketsSold: settledTickets,
+      adminEarnings: round(settledAdmin),
       adminPaid: 0,
-      ledgerStatus: "demo",
+      ledgerStatus: "verified",
       feePending: 0,
       feePendingCount: 0,
     },
-    round: {
-      ...base.round,
-      sold,
-      remaining: Math.max(0, base.round.capacity - sold),
-      seedHash: "PREVIEW-ONLY",
-      tickets: previewTicketsForTier(base.round.tierCode, sold),
-    },
+    round: demoTierRounds[base.round.tierCode] ?? base.round,
     stats: { players: 61, ticketsLast24: 184 },
-    winners: previewWinners(nowMs),
-    activity: previewActivity(nowMs),
+    winners: previewWinners(effectiveNowMs),
+    activity: previewActivity(effectiveNowMs),
   };
 }
 
-export function previewProgress(nowMs = Date.now()) {
+export function previewProgress(nowMs = 0) {
   const state = createPreviewState("en", nowMs);
   return state.tiers.map((tier) => {
     const capacity = tier.capacity;
@@ -376,29 +594,51 @@ function randomUnit() {
   return Math.random();
 }
 
-export function buyDemoTickets(state: DemoAppState, requested: number) {
+export function buyDemoTickets(
+  state: DemoAppState,
+  requested: number,
+  tierCode?: string,
+  requestedSlots?: readonly number[],
+) {
   const user = state.user;
-  if (!user) return { state, serials: [], roundId: state.round.id, transactionReference: null, draw: null, error: "login" as const };
+  const activeTierCode = tierCode && state.demoTierRounds[tierCode] ? tierCode : state.round.tierCode;
+  const round = state.demoTierRounds[activeTierCode] ?? state.round;
+  const tier = DEMO_TIER_CONFIG.find((item) => item.code === activeTierCode) ?? DEMO_STARTER_TIER;
+  if (!user) return { state, serials: [], roundId: round.id, transactionReference: null, draw: null, error: "login" as const };
   if (user.selfExcludedUntil && new Date(user.selfExcludedUntil).getTime() > Date.now()) {
-    return { state, serials: [], roundId: state.round.id, transactionReference: null, draw: null, error: "excluded" as const };
+    return { state, serials: [], roundId: round.id, transactionReference: null, draw: null, error: "excluded" as const };
   }
 
-  const take = Math.min(10, Math.max(1, Math.floor(requested) || 1), state.round.remaining);
-  if (take < 1) return { state, serials: [], roundId: state.round.id, transactionReference: null, draw: null, error: "roundFull" as const };
-  const cost = take * state.config.ticketPrice;
-  if (user.balance < cost) return { state, serials: [], roundId: state.round.id, transactionReference: null, draw: null, error: "insufficient" as const };
+  const requestedCount = Math.min(10, Math.max(1, Math.floor(requested) || 1));
+  const take = Math.min(requestedCount, round.remaining);
+  if (take < 1) return { state, serials: [], roundId: round.id, transactionReference: null, draw: null, error: "roundFull" as const };
+  if (requestedSlots && (requestedSlots.length !== requestedCount || take !== requestedCount)) {
+    return { state, serials: [], roundId: round.id, transactionReference: null, draw: null, error: "slotUnavailable" as const };
+  }
+  const assignedSlots = resolveTicketSlots(
+    round.capacity,
+    round.tickets.map((ticket) => ticket.slotNumber),
+    take,
+    requestedSlots,
+  );
+  if (!assignedSlots) {
+    return { state, serials: [], roundId: round.id, transactionReference: null, draw: null, error: "slotUnavailable" as const };
+  }
+  const cost = take * tier.priceUsd;
+  if (user.balance < cost) return { state, serials: [], roundId: round.id, transactionReference: null, draw: null, error: "insufficient" as const };
 
   const createdAt = new Date().toISOString();
-  const tickets = Array.from({ length: take }, (_, index) => {
-    const serial = previewTicketSerial(state.round.id, state.vault.ticketsSold + index + 1);
+  const tickets = assignedSlots.map((slotNumber, index) => {
+    const serial = previewTicketSerial(round.id, state.vault.ticketsSold + index + 1);
     return {
       id: state.vault.ticketsSold + index + 1,
-      roundId: state.round.id,
+      roundId: round.id,
       serial,
+      slotNumber,
       kind: "gold" as const,
       createdAt,
       walletAddress: user.walletAddress ?? null,
-      transactionReference: `DEMO-${state.round.id}-${state.vault.ticketsSold + index + 1}`,
+      transactionReference: `DEMO-${round.id}-${state.vault.ticketsSold + index + 1}`,
       ticketStatus: "active" as const,
       status: "pending" as const,
       prize: 0,
@@ -409,22 +649,42 @@ export function buyDemoTickets(state: DemoAppState, requested: number) {
   const roundTickets = tickets.map((ticket) => ({
     id: ticket.id,
     serial: ticket.serial,
+    slotNumber: ticket.slotNumber,
     username: user.username,
     kind: ticket.kind,
     mine: true,
   }));
-  const sold = state.round.sold + take;
-  const nextUser: UserState = {
+  const sold = round.sold + take;
+  let nextUser: UserState = {
     ...user,
     balance: user.balance - cost,
     tickets: [...tickets, ...user.tickets],
   };
+  const credited = creditReferralPurchase(loadWheelSpinLedger(), DEMO_REFERRED_WALLET_ADDRESS);
+  if (credited.ok) {
+    saveWheelSpinLedger(credited.ledger);
+    const unlocks = Math.max(0, nextUser.referralSpinUnlocks ?? nextUser.bonusSpins ?? 0) + 1;
+    nextUser = {
+      ...nextUser,
+      bonusSpins: unlocks,
+      referralSpinUnlocks: unlocks,
+      canSpin: true,
+    };
+  }
   const purchaseActivity: AppState["activity"][number] = {
     id: state.vault.ticketsSold + take,
     type: "ticket_buy",
     user: user.username,
     amount: cost,
+    roundId: round.id,
+    ticketCount: take,
     at: createdAt,
+  };
+  const nextRound: NonNullable<AppState["round"]> = {
+    ...round,
+    sold,
+    remaining: tier.capacity - sold,
+    tickets: [...round.tickets, ...roundTickets],
   };
   let nextState: DemoAppState = {
     ...state,
@@ -437,35 +697,36 @@ export function buyDemoTickets(state: DemoAppState, requested: number) {
         won: state.leaderboard.find((row) => row.username === user.username)?.won ?? 0,
       },
     ],
-    round: {
-      ...state.round,
-      sold,
-      remaining: state.round.capacity - sold,
-      tickets: [...state.round.tickets, ...roundTickets],
-    },
+    round: nextRound,
+    demoTierRounds: { ...state.demoTierRounds, [activeTierCode]: nextRound },
     vault: { ...state.vault, ticketsSold: state.vault.ticketsSold + take },
     stats: { ...state.stats, ticketsLast24: state.stats.ticketsLast24 + take },
     activity: [purchaseActivity, ...state.activity].slice(0, 20),
   };
 
-  if (sold < state.round.capacity) {
+  if (sold < tier.capacity) {
     return {
       state: nextState,
       serials,
-      roundId: state.round.id,
+      roundId: round.id,
       transactionReference: tickets[0]?.transactionReference ?? null,
       draw: null,
       error: null,
     };
   }
 
-  const pool = nextState.round.tickets;
-  const winner = pool[Math.floor(randomUnit() * pool.length)];
+  const pool = nextRound.tickets;
+  const poolSerials = pool.map((ticket) => ticket.serial);
+  const index = demoDrawIndex(round.id, poolSerials);
+  const winner = pool[index];
   const drawnAt = new Date().toISOString();
-  const prize = state.round.prize;
-  const fee = state.round.fee;
+  const prize = round.prize;
+  const fee = round.fee;
+  const settledTier = tier;
+  const treasuryContribution = roundMoney((settledTier.priceUsd * sold * settledTier.treasuryPercentage) / 100);
+  const adminContribution = roundMoney((settledTier.priceUsd * sold * settledTier.adminPercentage) / 100);
   const winningTickets: UserState["tickets"] = nextUser.tickets.map((ticket) =>
-    ticket.roundId === state.round.id
+    ticket.roundId === round.id
       ? {
           ...ticket,
           status: ticket.serial === winner.serial ? "winner" : "lost",
@@ -480,38 +741,62 @@ export function buyDemoTickets(state: DemoAppState, requested: number) {
     winningSerial: winner.serial,
     prize,
     fee,
-    roundId: state.round.id,
-    serverSeed: "DEMO-ONLY",
+    adminGrossRevenue: adminContribution,
+    roundId: round.id,
+    serverSeed: DEMO_DRAW_SEED,
     drawnAt,
     adminWallet: state.vault.adminWallet,
-    serials: pool.map((ticket) => ticket.serial),
+    winnerWalletAddress: DEMO_WALLET_ADDRESS,
+    winnerAccount: user.username,
+    serials: poolSerials,
     youWon: winner.mine,
-    yourTickets: pool.filter((ticket) => ticket.mine).length,
+    yourTickets: pool.filter((ticket: { mine?: boolean }) => ticket.mine).length,
     demo: true,
   };
   const history: AppState["winners"][number] = {
-    roundId: state.round.id,
+    roundId: round.id,
     winnerName: result.winnerName,
+    winnerWalletAddress: result.winnerWalletAddress ?? null,
+    winnerAccount: result.winnerAccount ?? result.winnerName,
     winningSerial: result.winningSerial,
     prize,
     fee,
-    capacity: state.round.capacity,
+    treasuryContribution,
+    adminGrossRevenue: adminContribution,
+    capacity: round.capacity,
     sold,
     drawnAt,
+    approvedAt: null,
+    settledAt: drawnAt,
     openedAt: createdAt,
-    seedHash: "DEMO-ONLY",
-    serverSeed: "DEMO-ONLY",
+    seedHash: DEMO_DRAW_SEED,
+    serverSeed: DEMO_DRAW_SEED as string | null,
     feeStatus: "demo",
     feeTxHash: null,
   };
+  if (typeof window !== "undefined") {
+    saveDemoDrawProof({
+      version: 1,
+      roundId: round.id,
+      seed: DEMO_DRAW_SEED,
+      serials: poolSerials,
+      winningSerial: winner.serial,
+      index,
+      winnerName: result.winnerName,
+      winnerWalletAddress: result.winnerWalletAddress ?? null,
+      winnerAccount: result.winnerAccount ?? null,
+    });
+  }
   const prizeActivity: AppState["activity"][number] = {
     id: state.vault.ticketsSold + take + 1,
     type: "prize",
     user: user.username,
     amount: prize,
+    roundId: round.id,
     at: drawnAt,
   };
 
+  const resetRound = demoRoundForTier(activeTierCode, round.id + 1, Date.now());
   nextState = {
     ...nextState,
     user: finalUser,
@@ -523,21 +808,15 @@ export function buyDemoTickets(state: DemoAppState, requested: number) {
         won: (state.leaderboard.find((row) => row.username === user.username)?.won ?? 0) + prize,
       },
     ],
-    round: {
-      ...state.round,
-      id: state.round.id + 1,
-      sold: 0,
-      remaining: state.round.capacity,
-      seedHash: "DEMO-ONLY",
-      tickets: [],
-    },
+    round: resetRound,
+    demoTierRounds: { ...nextState.demoTierRounds, [activeTierCode]: resetRound },
     vault: {
-      ...nextState.vault,
-      balance: nextState.vault.balance + state.config.treasuryContributionPerRound,
-      totalFees: nextState.vault.totalFees + state.config.treasuryContributionPerRound,
-      totalPaid: nextState.vault.totalPaid + prize,
+      ...demoVaultAfterDraw(nextState.vault, treasuryContribution),
+      wheelCashBudget: roundMoney((nextState.vault.wheelCashBudget ?? 0) + adminContribution),
+      totalFees: roundMoney(nextState.vault.totalFees + treasuryContribution),
+      totalPaid: roundMoney(nextState.vault.totalPaid + prize),
       roundsCompleted: nextState.vault.roundsCompleted + 1,
-      adminEarnings: nextState.vault.adminEarnings + state.config.adminGrossRevenuePerRound,
+      adminEarnings: roundMoney(nextState.vault.adminEarnings + adminContribution),
     },
     winners: [history, ...nextState.winners].slice(0, 20),
     activity: [prizeActivity, ...nextState.activity].slice(0, 20),
@@ -568,17 +847,18 @@ export function spinDemoWheel(state: DemoAppState) {
   if (user.selfExcludedUntil && new Date(user.selfExcludedUntil).getTime() > Date.now()) {
     return { state, ok: false as const, error: "excluded" };
   }
-  const freeSpinReady = !user.nextSpinAt || new Date(user.nextSpinAt).getTime() <= Date.now();
-  if (!freeSpinReady && user.bonusSpins < 1) return { state, ok: false as const, error: "spinTomorrow" };
+  const consumed = consumeSpin(loadWheelSpinLedger(), user.walletAddress);
+  if (!consumed.ok) return { state, ok: false as const, error: "spinLocked" };
+  saveWheelSpinLedger(consumed.ledger);
+  const quota = spinQuotaFor(consumed.ledger, user.walletAddress);
 
-  let index = pickDemoSector();
-  const profit = Math.max(0, state.vault.balance - state.vault.initialCapital);
-  if (WHEEL_SECTORS[index].value > profit) {
-    index = WHEEL_SECTORS.findIndex((sector) => sector.value === 0.1);
-  }
-  const prize = profit >= WHEEL_SECTORS[index].value ? WHEEL_SECTORS[index].value : 0;
+  const index = pickDemoSector();
+  const floorCents = parseWheelMoneyToCents(demoVaultFloor(state.vault));
+  const budgetCents = parseWheelMoneyToCents(state.vault.wheelCashBudget ?? 0);
+  const surplusCents = wheelSurplusCents(floorCents + budgetCents, floorCents);
+  const payout = resolveWheelPayout(WHEEL_SECTORS[index].valueCents, surplusCents);
+  const prize = payout.cashCents / 100;
   const createdAt = new Date();
-  const nextSpinAt = new Date(createdAt.getTime() + 24 * 60 * 60 * 1000).toISOString();
   const spinActivity: AppState["activity"][number] = {
     id: Date.now(),
     type: "prize",
@@ -591,14 +871,21 @@ export function spinDemoWheel(state: DemoAppState) {
     user: {
       ...user,
       balance: user.balance + prize,
-      bonusSpins: Math.max(0, user.bonusSpins - (freeSpinReady ? 0 : 1)),
-      canSpin: false,
-      nextSpinAt,
+      bonusSpins: Math.max(0, (user.bonusSpins ?? 0) - (consumed.kind === "referral" ? 1 : 0)) + payout.bonusSpins,
+      welcomeSpinUsed: quota.welcomeUsed,
+      referralSpinUnlocks: quota.referralUnlocks,
+      canSpin: quota.canSpin,
+      nextSpinAt: null,
     },
-    vault: { ...state.vault, balance: state.vault.balance - prize },
+    vault: {
+      ...state.vault,
+      balance: Math.max(demoVaultFloor(state.vault), state.vault.balance),
+      wheelCashBudget: roundMoney(Math.max(0, budgetCents / 100 - prize)),
+      totalPaid: Number((state.vault.totalPaid + prize).toFixed(2)),
+    },
     activity: prize > 0 ? [spinActivity, ...state.activity].slice(0, 20) : state.activity,
   };
-  return { state: nextState, ok: true as const, index, prize };
+  return { state: nextState, ok: true as const, index, prize, loyaltySpins: payout.bonusSpins };
 }
 
 export function depositDemoBalance(state: DemoAppState, amount: number) {

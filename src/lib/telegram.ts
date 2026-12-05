@@ -4,6 +4,7 @@ import { loginTokens } from "@/db/schema";
 import { config } from "@/lib/config";
 import { botStrings } from "@/i18n/bot";
 import { interpolate } from "@/i18n/config";
+import { buildReferralUrl } from "@/lib/referralUrl";
 
 type InlineButton =
   | { text: string; url: string }
@@ -40,8 +41,11 @@ export function sendMessage(chatId: string | number, text: string, buttons?: Inl
 }
 
 export function referralLink(code: string) {
-  const bot = config.telegram.username;
-  return bot ? `https://t.me/${bot}?start=ref_${code}` : `${config.appUrl}/?ref=${code}`;
+  return buildReferralUrl({
+    code,
+    botUsername: config.telegram.username,
+    canonicalOrigin: config.appUrl,
+  });
 }
 
 /** One-time, 10-minute login link the bot hands to a user. */

@@ -1,49 +1,18 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { useApp } from "./AppProvider";
 import { useI18n } from "@/i18n/client";
 import { BalanceBadge } from "./BalanceBadge";
-import { formatNumber, formatPadded, usd } from "@/lib/format";
-import type { Locale } from "@/i18n/config";
-import { weeklyJackpotSplit } from "@/lib/rewardEngine";
+import { usd } from "@/lib/format";
 import { allocateVault } from "@/lib/vaultAccounts";
-
-function nextSundayUtc(from: Date) {
-  const days = from.getUTCDay() === 0 ? 7 : 7 - from.getUTCDay();
-  return Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate() + days, 0, 0, 0, 0);
-}
-
-function formatCountdown(ms: number, locale: Locale) {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const days = Math.floor(total / 86400);
-  const hours = Math.floor((total % 86400) / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  const dayLabels: Record<Locale, string> = { en: "d", es: "d", fa: "روز", ar: "يوم", tr: "g", ru: "д" };
-  const clock = `${formatPadded(hours, locale)}:${formatPadded(minutes, locale)}:${formatPadded(seconds, locale)}`;
-  return locale === "fa" ? `${formatNumber(days, locale)} ${dayLabels[locale]} و ${clock}` : `${formatNumber(days, locale)} ${dayLabels[locale]} ${clock}`;
-}
 
 export function WeeklyJackpotWidget() {
   const { state, demoEnabled, isPreview } = useApp();
-  const { d, t, locale } = useI18n();
+  const { d, locale } = useI18n();
   const c = d.phase2.jackpot;
-  const [left, setLeft] = useState("");
-
-  useEffect(() => {
-    const tick = () => setLeft(formatCountdown(nextSundayUtc(new Date()) - Date.now(), locale));
-    const frame = window.requestAnimationFrame(tick);
-    const id = window.setInterval(tick, 1000);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.clearInterval(id);
-    };
-  }, [locale]);
 
   const grossCents = Math.max(0, Math.round(Number(state?.vault.totalFees ?? 0) * 100));
   const allocation = allocateVault(grossCents);
-  const pot = Number.isSafeInteger(grossCents) ? weeklyJackpotSplit(allocation.jackpotCents) : null;
 
   return (
     <section id="jackpot" className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8" aria-labelledby="jackpot-title">
@@ -64,23 +33,20 @@ export function WeeklyJackpotWidget() {
             <div className="rounded-2xl border border-rule bg-black/25 p-4">
               <p className="micro text-neon-2">{c.growthBudget}</p>
               <p dir="ltr" className="mt-2 font-display tnum text-2xl font-black text-white">
-                {usd(allocation.growthCents / 100, locale)}
+                {usd(allocation.jackpotCents / 100, locale)}
               </p>
             </div>
             <div className="rounded-2xl border border-rule bg-black/25 p-4">
-              <p className="micro text-foil">{t(c.resetIn, { time: left })}</p>
-              <p dir="ltr" className="mt-2 font-display tnum text-xl font-black text-foil">{left}</p>
+              <p className="micro text-foil">{c.settlementStatus}</p>
+              <p className="mt-2 text-sm font-bold leading-6 text-white">{c.settlementPending}</p>
             </div>
             <div className="rounded-2xl border border-rule bg-black/25 p-4 sm:col-span-2" aria-describedby="jackpot-estimate-note">
               <p className="flex flex-wrap items-center gap-2 text-foil">
-                {c.potEstimate}
+                {c.recordedFees}
                 <BalanceBadge kind={demoEnabled || isPreview ? "demo" : "ledger"} />
               </p>
-              <div className="mt-2 grid grid-cols-1 gap-2 text-center">
-                <div>
-                  <p className="text-[10px] text-mint">{c.winner}</p>
-                  <p dir="ltr" className="font-display tnum text-[13px] font-bold text-white">{usd((pot?.winnerCents ?? 0) / 100, locale)}</p>
-                </div>
+              <div className="mt-2">
+                <p dir="ltr" className="font-display tnum text-xl font-bold text-white">{usd(grossCents / 100, locale)}</p>
               </div>
             </div>
           </div>

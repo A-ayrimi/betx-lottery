@@ -8,6 +8,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
   const now = new Date();
   const pages: { path: string; priority: number; freq: "hourly" | "weekly" | "monthly" }[] = [
     { path: "", priority: 1, freq: "hourly" },
+    { path: "/pools", priority: 0.9, freq: "hourly" },
+    { path: "/wheel", priority: 0.7, freq: "weekly" },
+    { path: "/treasury", priority: 0.8, freq: "hourly" },
+    { path: "/jackpot", priority: 0.6, freq: "weekly" },
+    { path: "/help", priority: 0.5, freq: "monthly" },
+    { path: "/leaderboard", priority: 0.7, freq: "hourly" },
     { path: "/install", priority: 0.8, freq: "monthly" },
     { path: "/verify", priority: 0.7, freq: "hourly" },
     { path: "/responsible-gaming", priority: 0.5, freq: "monthly" },

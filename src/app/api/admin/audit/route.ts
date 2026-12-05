@@ -4,6 +4,7 @@ import { handleError } from "@/lib/api";
 import { listAdminAuditLog } from "@/lib/adminAudit";
 import { listAdminAuditChain } from "@/lib/phase2Runtime";
 import { assertLegacyPermission } from "@/lib/phase2Policy";
+import { parseJson, auditLimitSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "forbidden" }, { status: 403 });
   }
   try {
-    const limit = Number(new URL(req.url).searchParams.get("limit") ?? 100);
+    const { limit } = parseJson(auditLimitSchema, {
+      limit: new URL(req.url).searchParams.get("limit") ?? 100,
+    });
     const [entries, chain] = await Promise.all([listAdminAuditLog(limit), listAdminAuditChain(limit)]);
     return NextResponse.json({ ok: true, entries, chain });
   } catch (error) {

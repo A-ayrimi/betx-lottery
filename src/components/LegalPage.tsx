@@ -4,11 +4,12 @@ import { getDictionary } from "@/i18n";
 import type { Locale } from "@/i18n/config";
 import { legalDoc } from "@/i18n/legal";
 
-export function LegalPage({ locale, kind }: { locale: Locale; kind: "terms" | "privacy" | "responsible-gaming" }) {
+export function LegalPage({ locale, kind, embedded = false }: { locale: Locale; kind: "terms" | "privacy" | "responsible-gaming"; embedded?: boolean }) {
   const d = getDictionary(locale);
   const doc = legalDoc(kind);
+  const Container = embedded ? "div" : "main";
   return (
-    <main className="mx-auto min-h-screen max-w-3xl px-4 py-12 sm:px-6">
+    <Container className="mx-auto min-h-screen max-w-3xl px-4 py-12 sm:px-6">
       <div className="flex items-center justify-between gap-4">
         <Link href={`/${locale}`} className="focus-ring rounded-lg" dir="ltr">
           <Logo />
@@ -51,6 +52,6 @@ export function LegalPage({ locale, kind }: { locale: Locale; kind: "terms" | "p
         <Link href={`/${locale}/privacy`} className="hover:text-white">{d.footer.privacy}</Link>
         <Link href={`/${locale}/responsible-gaming`} className="hover:text-white">{d.footer.responsible}</Link>
       </nav>
-    </main>
+    </Container>
   );
 }

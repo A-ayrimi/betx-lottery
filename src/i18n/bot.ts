@@ -30,7 +30,7 @@ type BotStrings = {
 
 const S: Record<Locale, BotStrings> = {
   en: {
-    welcomeNew: "🎟 <b>Welcome to BETX, {name}!</b>\n\nOne ticket. One chance. Round prizes are paid after automated BETX verification.\n\n• A <b>free wheel spin</b> every 24 hours\n• Current tiers, capacities, and prize splits are shown in the app\n• A friend's first qualifying ticket purchase unlocks <b>+1 bonus spin</b>",
+    welcomeNew: "🎟 <b>Welcome to BETX, {name}!</b>\n\nOne ticket. One chance. Round prizes are paid after automated BETX verification.\n\n• One <b>welcome wheel spin</b> per connected wallet\n• Current tiers, capacities, and prize splits are shown in the app\n• A friend's first qualifying ticket purchase unlocks <b>+1 bonus spin</b>",
     welcomeBack: "👋 Welcome back, <b>{name}</b>!",
     viaInvite: "\n\n✅ You joined with a friend's invite.",
     terms: "\n\n<i>18+ only. By continuing you accept the Terms: {url}</i>",
@@ -84,7 +84,7 @@ const S: Record<Locale, BotStrings> = {
     roundRefund: "↩️ La ronda {round} no se llenó en {hours} h, así que se cerró y tus {n} boleto(s) fueron reembolsados: <b>{amount}</b> volvió a tu saldo.",
   },
   fa: {
-    welcomeNew: "🎟 <b>به BETX خوش آمدی، {name}!</b>\n\nیک بلیط، یک شانس. جایزهٔ هر دور پس از تأیید خودکار سیستم BETX تخصیص داده می‌شود.\n\n• یک <b>چرخاندن رایگان</b> هر ۲۴ ساعت\n• سطوح، ظرفیت‌ها و تقسیم جایزهٔ فعلی در برنامه نمایش داده می‌شود\n• اولین خرید بلیط طلاییِ دوست دعوت‌شده، <b>+۱ چرخش اضافه</b> آزاد می‌کند",
+    welcomeNew: "🎟 <b>به BETX خوش آمدی، {name}!</b>\n\nیک بلیط، یک شانس. جایزهٔ هر دور پس از تأیید خودکار سیستم BETX تخصیص داده می‌شود.\n\n• یک <b>چرخش خوشامدگویی</b> به ازای هر کیف پول متصل\n• سطوح، ظرفیت‌ها و تقسیم جایزهٔ فعلی در برنامه نمایش داده می‌شود\n• اولین خرید بلیط طلاییِ دوست دعوت‌شده، <b>+۱ چرخش اضافه</b> آزاد می‌کند",
     welcomeBack: "👋 خوش برگشتی <b>{name}</b>!",
     viaInvite: "\n\n✅ با کد دعوت دوستت عضو شدی.",
     terms: "\n\n<i>فقط ۱۸+. با ادامه، قوانین را می‌پذیری: {url}</i>",
@@ -111,7 +111,7 @@ const S: Record<Locale, BotStrings> = {
     roundRefund: "↩️ دور {round} در {hours} ساعت تکمیل نشد، پس بسته شد و {n} بلیط تو بازپرداخت شد: <b>{amount}</b> به موجودی‌ات برگشت.",
   },
   ar: {
-    welcomeNew: "🎟 <b>مرحباً بك في BETX يا {name}!</b>\n\nتذكرة واحدة. فرصة واحدة. تُخصص جائزة الجولة بعد التحقق الآلي من BETX.\n\n• <b>دورة مجانية</b> كل 24 ساعة\n• تُعرض مستويات التذاكر والسعات وتقسيم الجوائز الحالية في التطبيق\n• أول شراء لتذكرة ذهبية من صديق مدعو يفتح <b>+1 دورة إضافية</b>",
+    welcomeNew: "🎟 <b>مرحباً بك في BETX يا {name}!</b>\n\nتذكرة واحدة. فرصة واحدة. تُخصص جائزة الجولة بعد التحقق الآلي من BETX.\n\n• <b>دورة ترحيب واحدة</b> لكل محفظة متصلة\n• تُعرض مستويات التذاكر والسعات وتقسيم الجوائز الحالية في التطبيق\n• أول شراء لتذكرة ذهبية من صديق مدعو يفتح <b>+1 دورة إضافية</b>",
     welcomeBack: "👋 مرحباً بعودتك يا <b>{name}</b>!",
     viaInvite: "\n\n✅ انضممت بدعوة من صديق.",
     terms: "\n\n<i>18+ فقط. بالمتابعة توافق على الشروط: {url}</i>",

@@ -6,10 +6,12 @@ import { requireAdminRole } from "@/lib/admin";
 import { balanceSources } from "@/lib/balanceStatus";
 import { processWithdrawal, getState } from "@/lib/store";
 import { handleError, maintenanceBlocked } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { sendMessage } from "@/lib/telegram";
 import { botStrings } from "@/i18n/bot";
 import { interpolate } from "@/i18n/config";
 import { assertLegacyPermission } from "@/lib/phase2Policy";
+import { parseJson, adminWithdrawalRejectSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -43,10 +45,8 @@ export async function POST(req: NextRequest) {
   const blocked = maintenanceBlocked();
   if (blocked) return blocked;
   try {
-    const body = await req.json().catch(() => ({}));
-    if (body.action !== "rejected") {
-      return NextResponse.json({ ok: false, error: "Withdrawals can only be rejected here; use the verified payment endpoint to pay." }, { status: 400 });
-    }
+    assertLiveDbMutationsAllowed();
+    const body = parseJson(adminWithdrawalRejectSchema, await req.json().catch(() => ({})));
     const action = "rejected" as const;
 
     const { withdrawal, telegramId, locale } = await processWithdrawal(

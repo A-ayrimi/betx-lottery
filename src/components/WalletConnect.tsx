@@ -6,6 +6,7 @@ import { useWallet, walletErrorMessage } from "./WalletProvider";
 import { useI18n } from "@/i18n/client";
 import { writeStored } from "@/lib/useStored";
 import { money } from "@/lib/format";
+import { DEMO_STARTING_BALANCE } from "@/lib/demoSession";
 
 async function post(url: string, body: unknown) {
   const res = await fetch(url, {
@@ -229,7 +230,7 @@ export function WalletList({
     try {
       const address = connectDemo();
       startDemoSession(address);
-      setToast(t(d.wc.demoConnected, { address, balance: money(100, locale) }));
+      setToast(t(d.wc.demoConnected, { address, balance: money(DEMO_STARTING_BALANCE, locale) }));
       onDone?.();
     } catch (e) {
       setToast(walletErrorMessage(e));

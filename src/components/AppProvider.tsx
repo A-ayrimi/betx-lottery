@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import type { AppState, DrawResult } from "@/lib/types";
+import type { WheelFairnessReceipt, WheelSpinCommitment } from "@/lib/wheelFairness";
 import { useI18n } from "@/i18n/client";
 import { usd } from "@/lib/format";
 import { useStored, writeStored } from "@/lib/useStored";
@@ -44,6 +45,7 @@ type LastPurchase = {
 interface Ctx {
   state: AppState | null;
   loading: boolean;
+  dataModeReady: boolean;
   dataUnavailable: boolean;
   toast: string | null;
   draw: DrawResult | null;
@@ -51,6 +53,8 @@ interface Ctx {
   clearLastPurchase: () => void;
   pendingRef: string;
   demoEnabled: boolean;
+  /** Server-provided canonical production origin (APP_URL); empty in local development. */
+  canonicalOrigin: string;
   isDemoSession: boolean;
   isPreview: boolean;
   walletConnectOpen: boolean;
@@ -65,8 +69,12 @@ interface Ctx {
   connect: (username: string, telegram: string, referral: string, acceptTerms: boolean) => Promise<boolean>;
   account: (body: Record<string, unknown>) => Promise<boolean>;
   logout: () => Promise<void>;
-  buy: (count: number, tierCode?: string) => Promise<DrawResult | true | "insufficient" | null>;
-  spin: () => Promise<{ ok: boolean; index?: number; prize?: number; error?: string }>;
+  buy: (count: number, tierCode?: string, slots?: number[]) => Promise<DrawResult | true | "insufficient" | null>;
+  spin: (
+    idempotencyKey: string,
+    fairness: { commitmentId: number; clientSeed: string },
+  ) => Promise<{ ok: boolean; index?: number; prize?: number; loyaltySpins?: number; fairness?: WheelFairnessReceipt | null; error?: string }>;
+  commitWheelSpin: () => Promise<WheelSpinCommitment | null>;
   deposit: (amount: number) => Promise<boolean>;
   withdraw: (amount: number, address: string) => Promise<boolean>;
 }
@@ -87,21 +95,24 @@ export function AppProvider({
   initialState = null,
   demoEnabled = false,
   previewFallbackEnabled = false,
+  canonicalOrigin = "",
 }: {
   children: ReactNode;
   initialState?: AppState | null;
   demoEnabled?: boolean;
   previewFallbackEnabled?: boolean;
+  canonicalOrigin?: string;
 }) {
   const [state, setState] = useState<AppState | null>(initialState);
   const [loading, setLoading] = useState(!initialState);
+  const [dataModeReady, setDataModeReady] = useState(!demoEnabled);
   const [dataUnavailable, setDataUnavailable] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [draw, setDraw] = useState<DrawResult | null>(null);
   const [lastPurchase, setLastPurchase] = useState<LastPurchase | null>(null);
   const [isDemoSession, setIsDemoSession] = useState(false);
   const [walletConnectOpen, setWalletConnectOpen] = useState(false);
-  const [selectedTierCode, setSelectedTierCode] = useState("");
+  const [selectedTierCode, setSelectedTierCode] = useState(initialState?.round?.tierCode ?? "");
   const refreshGeneration = useRef(0);
   const pendingRef = useStored("betx_ref", "") ?? "";
   const { d, t, locale } = useI18n();
@@ -117,6 +128,7 @@ export function AppProvider({
       if (saved) {
         setState(saved.state);
         setIsDemoSession(true);
+        setDataModeReady(true);
         setDataUnavailable(false);
         setLoading(false);
         return;
@@ -124,12 +136,14 @@ export function AppProvider({
       if (initialState) {
         setState(initialState);
         setIsDemoSession(false);
+        setDataModeReady(true);
         setDataUnavailable(false);
         setLoading(false);
         return;
       }
       setState(createPreviewState(locale, Date.now()));
       setIsDemoSession(false);
+      setDataModeReady(true);
       setDataUnavailable(false);
       setLoading(false);
       return;
@@ -210,13 +224,22 @@ export function AppProvider({
     let tries = 0;
     const t = window.setInterval(async () => {
       tries++;
-      const wa = window.Telegram?.WebApp;
-      if (wa?.initData) {
+      const webApp = (() => {
+        try {
+          const telegram = window.Telegram;
+          return telegram && typeof telegram === "object" && telegram.WebApp && typeof telegram.WebApp === "object"
+            ? telegram.WebApp
+            : null;
+        } catch {
+          return null;
+        }
+      })();
+      if (webApp?.initData) {
         window.clearInterval(t);
-        wa.ready?.();
-        wa.expand?.();
+        if (typeof webApp.ready === "function") webApp.ready();
+        if (typeof webApp.expand === "function") webApp.expand();
         if (state?.user) return;
-        const json = await post("/api/auth/telegram", { initData: wa.initData });
+        const json = await post("/api/auth/telegram", { initData: webApp.initData });
         if (json.ok) {
           await refresh();
           setToast(json.created ? d.toast.tgCreated : d.toast.welcomeBack);
@@ -237,7 +260,12 @@ export function AppProvider({
           setState(saved.state);
           setIsDemoSession(true);
           setLoading(false);
+          setDataModeReady(true);
         }, 0);
+        return () => window.clearTimeout(id);
+      }
+      if (initialState) {
+        const id = window.setTimeout(() => setDataModeReady(true), 0);
         return () => window.clearTimeout(id);
       }
     }
@@ -332,25 +360,25 @@ export function AppProvider({
   }, [refresh, d, isDemoSession, initialState, locale]);
 
   const buy = useCallback(
-    async (count: number, tierCode?: string) => {
+    async (count: number, tierCode?: string, slots?: number[]) => {
       if (dataUnavailable) {
         setToast(d.errors.unavailable);
         return null;
       }
       if (isDemoSession && state && isDemoAppState(state)) {
-        const result = buyDemoTickets(state, count);
+        const result = buyDemoTickets(state, count, tierCode, slots);
         if (result.error === "insufficient") {
           setToast(d.toast.buyFail);
           return "insufficient" as const;
         }
         if (result.error) {
-          setToast(d.toast.buyFail);
+          setToast(result.error === "slotUnavailable" ? d.errors.slotUnavailable : d.toast.buyFail);
           return null;
         }
         saveDemoSession(result.state);
         setState(result.state);
         setLastPurchase({
-          serials: result.serials,
+          serials: Array.isArray(result.serials) ? result.serials.map(String) : [],
           roundId: result.roundId,
           transactionReference: result.transactionReference,
         });
@@ -363,12 +391,13 @@ export function AppProvider({
       }
       let json;
       try {
-        json = await post("/api/tickets/buy", { count, tierCode });
+        json = await post("/api/tickets/buy", { count, tierCode, slots });
       } catch {
         setToast(d.toast.buyFail);
         return null;
       }
       if (!json.ok) {
+        if (json.code === "slotUnavailable") await refresh();
         setToast(json.error || d.toast.buyFail);
         return json.code === "insufficient" ? "insufficient" : null;
       }
@@ -388,34 +417,61 @@ export function AppProvider({
     [refresh, d, t, isDemoSession, state, dataUnavailable],
   );
 
-  const spin = useCallback(async () => {
-    if (dataUnavailable) {
-      setToast(d.errors.unavailable);
-      return { ok: false as const, error: d.errors.unavailable };
-    }
-    if (isDemoSession && state && isDemoAppState(state)) {
-      const result = spinDemoWheel(state);
-      if (!result.ok) {
-        setToast(d.toast.spinFail);
-        return { ok: false as const, error: result.error };
-      }
-      saveDemoSession(result.state);
-      setState(result.state);
-      return { ok: true as const, index: result.index, prize: result.prize };
-    }
-    let json;
+  const commitWheelSpin = useCallback(async () => {
+    if (dataUnavailable || (isDemoSession && state && isDemoAppState(state))) return null;
     try {
-      json = await post("/api/wheel/spin");
+      const json = await post("/api/wheel/commit");
+      if (!json.ok) {
+        setToast(json.error || d.errors.unavailable);
+        return null;
+      }
+      return json as WheelSpinCommitment & { ok: true };
     } catch {
-      setToast(d.toast.spinFail);
-      return { ok: false as const, error: d.toast.spinFail };
+      setToast(d.errors.unavailable);
+      return null;
     }
-    if (!json.ok) {
-      setToast(json.error || d.toast.spinFail);
-      return { ok: false as const, error: json.error };
-    }
-    return { ok: true as const, index: json.index as number, prize: json.prize as number };
   }, [d, isDemoSession, state, dataUnavailable]);
+
+  const spin = useCallback(
+    async (
+      idempotencyKey: string,
+      fairness: { commitmentId: number; clientSeed: string },
+    ) => {
+      if (dataUnavailable) {
+        setToast(d.errors.unavailable);
+        return { ok: false as const, error: d.errors.unavailable };
+      }
+      if (isDemoSession && state && isDemoAppState(state)) {
+        const result = spinDemoWheel(state);
+        if (!result.ok) {
+          setToast(result.error === "spinLocked" ? d.errors.spinLocked : d.toast.spinFail);
+          return { ok: false as const, error: result.error };
+        }
+        saveDemoSession(result.state);
+        setState(result.state);
+        return { ok: true as const, index: result.index, prize: result.prize, loyaltySpins: result.loyaltySpins };
+      }
+      let json;
+      try {
+        json = await post("/api/wheel/spin", { idempotencyKey, ...fairness });
+      } catch {
+        setToast(d.toast.spinFail);
+        return { ok: false as const, error: d.toast.spinFail };
+      }
+      if (!json.ok) {
+        setToast(json.error || d.toast.spinFail);
+        return { ok: false as const, error: json.error };
+      }
+      return {
+        ok: true as const,
+        index: json.index as number,
+        prize: json.prize as number,
+        loyaltySpins: json.loyaltySpins as number,
+        fairness: (json.fairness ?? null) as WheelFairnessReceipt | null,
+      };
+    },
+    [d, isDemoSession, state, dataUnavailable],
+  );
 
   const deposit = useCallback(
     async (amount: number) => {
@@ -475,6 +531,7 @@ export function AppProvider({
     () => ({
       state,
       loading,
+      dataModeReady,
       dataUnavailable,
       toast,
       draw,
@@ -482,6 +539,7 @@ export function AppProvider({
       clearLastPurchase,
       pendingRef,
       demoEnabled,
+      canonicalOrigin,
       isDemoSession,
       isPreview,
       walletConnectOpen,
@@ -498,12 +556,14 @@ export function AppProvider({
       logout,
       buy,
       spin,
+      commitWheelSpin,
       deposit,
       withdraw,
     }),
     [
       state,
       loading,
+      dataModeReady,
       dataUnavailable,
       toast,
       draw,
@@ -511,6 +571,7 @@ export function AppProvider({
       clearLastPurchase,
       pendingRef,
       demoEnabled,
+      canonicalOrigin,
       isDemoSession,
       isPreview,
       walletConnectOpen,
@@ -525,6 +586,7 @@ export function AppProvider({
       logout,
       buy,
       spin,
+      commitWheelSpin,
       deposit,
       withdraw,
     ],

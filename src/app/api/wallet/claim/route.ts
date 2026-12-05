@@ -12,8 +12,10 @@ import {
   verifySolanaUsdcDepositOnChain,
 } from "@/lib/solana";
 import { handleError, unauthorized } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { config, publicConfig } from "@/lib/config";
 import { assessSensitiveAction } from "@/lib/phase2Policy";
+import { parseJson, walletClaimSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +27,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(req: NextRequest) {
   try {
+    assertLiveDbMutationsAllowed();
     const me = await getSessionUser();
     if (!me) return unauthorized("loginToDeposit");
     if (config.maintenanceMode) {
@@ -40,12 +43,51 @@ export async function POST(req: NextRequest) {
     const solana = getSolanaConfig();
     if (!solana.treasuryAddress) throw new UserError("gatewayOff", 503);
 
-    const { txid: raw } = await req.json().catch(() => ({ txid: "" }));
-    const txid = String(raw ?? "").trim();
+    const body = parseJson(walletClaimSchema, await req.json().catch(() => ({ txid: "" })));
+    const txid = body.txid;
     if (!isValidSolanaTxSignature(txid)) throw new UserError("badTxid");
 
+    const respondFromRecordedDeposit = async (depositId: number) => {
+      let dep = (
+        await db.select().from(deposits).where(eq(deposits.id, depositId)).limit(1)
+      )[0];
+      if (!dep || dep.userId !== me.id || dep.provider !== "solana" || dep.txHash !== txid) {
+        throw new UserError("txUsed", 409);
+      }
+
+      if (
+        !dep.credited &&
+        ["confirmed", "credit_deferred", "credit_deferred_limit"].includes(dep.status)
+      ) {
+        try {
+          await creditDeposit(dep.id, "finished");
+        } catch (error) {
+          if (!(error instanceof UserError && error.code === "depositLimit")) throw error;
+        }
+        dep = (
+          await db.select().from(deposits).where(eq(deposits.id, depositId)).limit(1)
+        )[0];
+        if (!dep) throw new UserError("txUsed", 409);
+      }
+
+      return NextResponse.json({
+        ok: true,
+        depositId: dep.id,
+        amount: Number(dep.amountUsd),
+        credited: dep.credited,
+        status: dep.status,
+        txid,
+        explorer: solanaExplorerTxUrl(txid),
+      }, { status: dep.credited ? 200 : 202 });
+    };
+
     const used = (await db.select().from(deposits).where(eq(deposits.txHash, txid)).limit(1))[0];
-    if (used) throw new UserError("txUsed", 409);
+    if (used) {
+      if (used.userId !== me.id || used.provider !== "solana") {
+        throw new UserError("txUsed", 409);
+      }
+      return respondFromRecordedDeposit(used.id);
+    }
 
     const check = await verifySolanaUsdcDepositOnChain({
       txHash: txid,
@@ -58,6 +100,7 @@ export async function POST(req: NextRequest) {
     if (amount <= 0) throw new UserError("txNotYours");
     let depId: number;
     try {
+    assertLiveDbMutationsAllowed();
       depId = (
         await db
           .insert(deposits)
@@ -76,8 +119,7 @@ export async function POST(req: NextRequest) {
     } catch {
       throw new UserError("txUsed", 409); // lost a race on the unique index
     }
-    await creditDeposit(depId, "finished");
-    return NextResponse.json({ ok: true, amount, explorer: solanaExplorerTxUrl(txid) });
+    return respondFromRecordedDeposit(depId);
   } catch (e) {
     return handleError(e);
   }

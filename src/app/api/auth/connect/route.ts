@@ -6,7 +6,9 @@ import { users } from "@/db/schema";
 import { config } from "@/lib/config";
 import { makeReferralCode, rewardSignupReferral, setSession, UserError } from "@/lib/store";
 import { assertRegion, handleError, maintenanceBlocked } from "@/lib/api";
+import { assertLiveDbMutationsAllowed } from "@/lib/mutationGuard";
 import { getRequestLocale } from "@/i18n";
+import { parseJson, authConnectSchema } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
 
@@ -17,13 +19,14 @@ export async function POST(req: NextRequest) {
   const blocked = maintenanceBlocked();
   if (blocked) return blocked;
   try {
+    assertLiveDbMutationsAllowed();
     const country = await assertRegion();
     await limitByIp("connect", 10);
     const locale = await getRequestLocale();
-    const body = await req.json().catch(() => ({}));
-    const username = slug(String(body.username ?? ""));
-    const telegram = String(body.telegram ?? "").trim().slice(0, 32);
-    const referral = String(body.referral ?? "").trim().toUpperCase();
+    const body = parseJson(authConnectSchema, await req.json().catch(() => ({})));
+    const username = slug(body.username);
+    const telegram = (body.telegram ?? "").trim().slice(0, 32);
+    const referral = (body.referral ?? "").trim().toUpperCase();
 
     if (username.length < 3) throw new UserError("usernameShort");
 
