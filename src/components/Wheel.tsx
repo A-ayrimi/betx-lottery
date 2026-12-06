@@ -343,15 +343,10 @@ export function Wheel() {
             />
           ))}
 
-          {/* ── rotating baroque face — emerald & gold, BETX medallion ── */}
-          <button
-            type="button"
-            onClick={() => void doSpin()}
-            disabled={isDisabled}
-            aria-label={pendingMessage ?? d.wheel.spin}
-            aria-disabled={!canSpin}
-            aria-busy={Boolean(pendingMessage || spinning)}
-            className={`baroque-case-shadow absolute inset-0 rounded-full border-0 bg-transparent p-0 disabled:cursor-not-allowed ${
+          {/* ── rotating baroque face — purely decorative. Clicks on the rim, sectors and value labels do NOTHING; only the BETX hub below spins ── */}
+          <div
+            aria-hidden
+            className={`baroque-case-shadow pointer-events-none absolute inset-0 rounded-full border-0 bg-transparent p-0 ${
               !canSpin ? "opacity-70" : ""
             }`}
             style={{
@@ -359,7 +354,6 @@ export function Wheel() {
                 ? "transform 4200ms cubic-bezier(0.12,0.72,0.06,1)"
                 : "none",
               transform: `rotate(${rotation}deg)`,
-              clipPath: "circle(50% at 50% 50%)",
             }}
           >
             <svg viewBox="0 0 200 200" className="h-full w-full" aria-hidden>
@@ -570,7 +564,7 @@ export function Wheel() {
               {/* face vignette */}
               <circle cx="100" cy="100" r="80" fill="url(#baroque-edge)" />
             </svg>
-          </button>
+          </div>
 
           {/* ── medallion — static BETX emblem at the exact geometric center ── */}
           <svg viewBox="0 0 200 200" className="pointer-events-none absolute inset-0 h-full w-full" aria-hidden>
