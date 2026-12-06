@@ -1,5 +1,5 @@
-/* BETX service worker — generated at build time (build hvt2SpUjdx0yVuc1mh7wq) */
-const VERSION = "betx-hvt2SpUjdx0yVuc1mh7wq-r2";
+/* BETX service worker — generated at build time (build BL9tTPJGvu8iJfiVfExS3) */
+const VERSION = "betx-BL9tTPJGvu8iJfiVfExS3-r2";
 const SHELL = ["/","/en","/en/install","/offline.html","/manifest.webmanifest","/icons/icon-192.png","/icons/icon-512.png","/icons/maskable-512.png","/icons/apple-touch-icon.png","/og.png"];
 
 self.addEventListener("install", (event) => {
