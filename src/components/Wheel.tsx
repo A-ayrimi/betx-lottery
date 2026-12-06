@@ -100,8 +100,10 @@ export function Wheel() {
   const referralUrl = useMemo(() => {
     const code = user?.referralCode?.trim();
     if (!code) return "";
-    const origin = typeof window === "undefined" ? "" : window.location.origin;
-    const canonicalOrigin = typeof window === "undefined" ? "" : process.env.NODE_ENV === "production" ? (config.appUrl || "") : "";
+    // canonical site origin on BOTH server and client — avoids hydration mismatch
+    const canonicalOrigin = config.appUrl || "";
+    const origin =
+      canonicalOrigin || (typeof window === "undefined" ? "" : window.location.origin);
     return walletReferralUrl(code, origin, state?.config?.botUsername ?? null, canonicalOrigin);
   }, [state?.config?.botUsername, user?.referralCode]);
 

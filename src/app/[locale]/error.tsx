@@ -17,6 +17,11 @@ export default function Error({ error, reset }: { error: Error & { digest?: stri
           Retry · تلاش دوباره
         </button>
         {error.digest ? <p className="mt-3 font-display text-[10px] text-mint/50">ref {error.digest}</p> : null}
+        {error.message ? (
+          <p dir="ltr" className="mt-3 max-h-32 overflow-auto rounded-xl border border-white/10 bg-black/30 p-3 text-start font-mono text-[10px] leading-5 text-mint/80">
+            {error.message}
+          </p>
+        ) : null}
       </div>
     </main>
   );
