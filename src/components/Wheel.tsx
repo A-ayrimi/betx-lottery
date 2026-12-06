@@ -323,11 +323,15 @@ export function Wheel() {
         : null;
 
   return (
-    <section id="wheel" className="relative overflow-hidden py-20 lg:py-28">
+    <section id="wheel" className="relative overflow-hidden py-8 lg:py-10">
       <div className="guilloche pointer-events-none absolute inset-0 opacity-50" />
       <div className="relative mx-auto grid max-w-[1240px] grid-cols-1 items-center gap-14 px-4 sm:px-6 lg:grid-cols-[0.95fr_1.05fr]">
         {/* wheel */}
-        <div ref={wheelRef} className="relative mx-auto aspect-square w-full max-w-[460px]">
+        <div
+          ref={wheelRef}
+          className="relative mx-auto aspect-square w-full"
+          style={{ maxWidth: "min(460px, max(340px, calc(100vh - 200px)))" }}
+        >
           <div aria-hidden className="wheel-ambient-emerald pointer-events-none absolute -inset-[13%] rounded-full" />
           {confetti.map((k) => (
             <span
@@ -397,9 +401,9 @@ export function Wheel() {
                 </linearGradient>
                 <radialGradient id="baroque-edge" cx="50%" cy="50%" r="50%">
                   <stop offset="0" stopColor="#000000" stopOpacity="0" />
-                  <stop offset="0.74" stopColor="#000000" stopOpacity="0" />
-                  <stop offset="0.92" stopColor="#010805" stopOpacity="0.42" />
-                  <stop offset="1" stopColor="#010805" stopOpacity="0.68" />
+                  <stop offset="0.84" stopColor="#000000" stopOpacity="0" />
+                  <stop offset="0.94" stopColor="#010805" stopOpacity="0.4" />
+                  <stop offset="1" stopColor="#010805" stopOpacity="0.66" />
                 </radialGradient>
                 <filter id="neon-glow" x="-45%" y="-45%" width="190%" height="190%">
                   <feGaussianBlur stdDeviation="2.6" result="b" />
@@ -551,7 +555,7 @@ export function Wheel() {
               })}
 
               {/* chapter dots */}
-              <circle cx="100" cy="100" r="58" fill="none" stroke="#f6e3ae" strokeOpacity="0.33" strokeWidth="2.4" strokeDasharray="0.55 5.08" />
+              <circle cx="100" cy="100" r="70.5" fill="none" stroke="#f6e3ae" strokeOpacity="0.3" strokeWidth="2.1" strokeDasharray="0.55 5.08" />
 
               {/* twinkle sparkles on the face */}
               {[[18, 12], [64, 30], [112, 18], [158, 32], [205, 20], [252, 34], [296, 14], [338, 28]].map(([a, r], i) => {
