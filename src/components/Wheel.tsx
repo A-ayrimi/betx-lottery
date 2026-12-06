@@ -325,13 +325,9 @@ export function Wheel() {
   return (
     <section id="wheel" className="relative overflow-hidden py-8 lg:py-10">
       <div className="guilloche pointer-events-none absolute inset-0 opacity-50" />
-      <div className="relative mx-auto grid max-w-[1240px] grid-cols-1 items-center gap-14 px-4 sm:px-6 lg:grid-cols-[0.95fr_1.05fr]">
+      <div className="relative mx-auto grid max-w-[1240px] grid-cols-1 items-start gap-14 px-4 sm:px-6 lg:grid-cols-[0.95fr_1.05fr]">
         {/* wheel */}
-        <div
-          ref={wheelRef}
-          className="relative mx-auto aspect-square w-full"
-          style={{ maxWidth: "min(460px, max(340px, calc(100vh - 200px)))" }}
-        >
+        <div ref={wheelRef} className="relative mx-auto aspect-square w-full max-w-[560px] self-start lg:sticky lg:top-36">
           <div aria-hidden className="wheel-ambient-emerald pointer-events-none absolute -inset-[13%] rounded-full" />
           {confetti.map((k) => (
             <span
