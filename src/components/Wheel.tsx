@@ -11,7 +11,6 @@ import { burstFrom } from "@/lib/dollarFx";
 import { walletReferralUrl } from "@/lib/wheelSpinRules";
 import { createWheelSpinIdempotencyKey } from "@/lib/wheelFinance";
 import { resolveWheelResultPresentation, type WheelResultPresentation } from "@/lib/wheelPresentation";
-import { config } from "@/lib/config";
 
 const GUEST_SPIN_KEY = "betx_guest_wheel_at";
 const SPIN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -20,7 +19,7 @@ type PendingStage = "commitment" | "spin" | null;
 type ServerVerification = "checking" | "verified" | "failed" | "unavailable" | null;
 
 export function Wheel() {
-  const { state, spin, commitWheelSpin, setToast, refresh, loading, dataUnavailable, isPreview, isDemoSession } = useApp();
+  const { state, spin, commitWheelSpin, setToast, refresh, loading, dataUnavailable, isPreview, isDemoSession, canonicalOrigin } = useApp();
   const { d, t, n, locale } = useI18n();
   const [rotation, setRotation] = useState(0);
   const [spinning, setSpinning] = useState(false);
@@ -100,12 +99,12 @@ export function Wheel() {
   const referralUrl = useMemo(() => {
     const code = user?.referralCode?.trim();
     if (!code) return "";
-    // canonical site origin on BOTH server and client — avoids hydration mismatch
-    const canonicalOrigin = config.appUrl || "";
-    const origin =
-      canonicalOrigin || (typeof window === "undefined" ? "" : window.location.origin);
+    // canonical site origin supplied by the server via AppProvider (APP_URL);
+    // browser origin is only a local-development fallback. Never read config.appUrl on the client.
+    const browserOrigin = typeof window === "undefined" ? "" : window.location.origin;
+    const origin = canonicalOrigin || browserOrigin;
     return walletReferralUrl(code, origin, state?.config?.botUsername ?? null, canonicalOrigin);
-  }, [state?.config?.botUsername, user?.referralCode]);
+  }, [canonicalOrigin, state?.config?.botUsername, user?.referralCode]);
 
   const copyReferralUrl = async () => {
     if (!referralUrl) return;
