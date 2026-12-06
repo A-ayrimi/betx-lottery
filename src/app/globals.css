@@ -573,6 +573,7 @@ html[dir="ltr"] .font-black {
 .confetti {
   position: absolute;
   top: 0;
+  pointer-events: none;
   width: 8px;
   height: 14px;
   border-radius: 2px;

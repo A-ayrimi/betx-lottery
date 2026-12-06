@@ -359,6 +359,7 @@ export function Wheel() {
                 ? "transform 4200ms cubic-bezier(0.12,0.72,0.06,1)"
                 : "none",
               transform: `rotate(${rotation}deg)`,
+              clipPath: "circle(50% at 50% 50%)",
             }}
           >
             <svg viewBox="0 0 200 200" className="h-full w-full" aria-hidden>
@@ -665,6 +666,7 @@ export function Wheel() {
             className={`btn-hub-medallion focus-ring absolute left-1/2 top-1/2 z-10 flex h-[17.5%] w-[17.5%] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full text-center text-[clamp(0.78rem,1.85vw+0.35rem,1.2rem)] font-black leading-none disabled:opacity-70 ${
               !canSpin ? "cursor-not-allowed opacity-70" : ""
             }`}
+            style={{ clipPath: "circle(50% at 50% 50%)" }}
           >
             BETX
           </button>
