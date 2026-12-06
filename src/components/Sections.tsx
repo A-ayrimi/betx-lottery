@@ -10,7 +10,6 @@ import { payoutVars, useSelectedPayoutVars } from "@/lib/payoutCopy";
 import { LTR_PAYOUT_KEYS } from "@/lib/ltrCopyKeys";
 import { LtrTemplate, LtrToken } from "./LtrText";
 import { useI18n } from "@/i18n/client";
-import { config } from "@/lib/config";
 import { buildReferralUrl } from "@/lib/referralUrl";
 
 const STARTER_PAYOUT_TIER = {
@@ -306,14 +305,14 @@ export function Leaderboard() {
 /* -------------------------------------------------------------------- invite */
 
 export function Invite() {
-  const { state, setToast } = useApp();
+  const { state, setToast, canonicalOrigin } = useApp();
   const { d, t, locale } = useI18n();
   const code = state?.user?.referralCode ?? null;
   const bot = state?.config.botUsername;
-  // Use canonical APP_URL in production, browser origin in development.
-  // `config.appUrl` is provided by the server in production; falls back to localhost in dev.
-  const canonicalOrigin = process.env.NODE_ENV === "production" ? (config.appUrl || "") : "";
-  const full = code ? buildReferralUrl({ code, botUsername: bot, canonicalOrigin, origin: window.location.origin }) : "";
+  // Canonical APP_URL is supplied by the server via AppProvider context (hydration-safe);
+  // browser origin is only a local-development fallback. Never read config.appUrl on the client.
+  const browserOrigin = typeof window === "undefined" ? "" : window.location.origin;
+  const full = code ? buildReferralUrl({ code, botUsername: bot, canonicalOrigin, origin: browserOrigin }) : "";
   const link = code ? (full ? full.replace(/^https?:\/\//, "") : "") : d.invite.loginForLink;
   const referralAvailable = code && full ? true : false;
   const [copied, setCopied] = useState(false);

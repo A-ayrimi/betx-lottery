@@ -10,18 +10,32 @@ import { isMaintenanceMode } from "./gameConfig.ts";
 export function getBetxMode(): "live" | "demo" {
   const mode = process.env.BETX_MODE;
   if (mode === "live" || mode === "demo") return mode;
+  // Client bundles never receive BETX_MODE (not NEXT_PUBLIC_*); never crash the browser.
+  // Server keeps failing closed; the browser falls back to demo.
+  if (typeof window !== "undefined") return "demo";
   throw new Error("BETX_MODE must be explicitly set to live or demo");
 }
 
 function getAppUrl(): string {
   const raw = process.env.APP_URL?.trim();
   if (!raw) {
+    // Client bundles never receive APP_URL (not NEXT_PUBLIC_*); never crash the browser.
+    // The server stays fail-closed; the browser uses its own origin as a safe fallback.
+    if (typeof window !== "undefined" && window.location?.origin) {
+      return window.location.origin;
+    }
     if (process.env.NODE_ENV === "production") {
       throw new Error("APP_URL must be explicitly configured in production");
     }
     return "http://localhost:3000";
   }
-  const url = new URL(raw);
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    if (typeof window !== "undefined" && window.location?.origin) return window.location.origin;
+    throw new Error("APP_URL must be a valid absolute URL");
+  }
   if (
     process.env.NODE_ENV === "production" &&
     ["localhost", "127.0.0.1", "::1"].includes(url.hostname)
