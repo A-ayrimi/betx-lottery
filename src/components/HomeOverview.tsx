@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useApp } from "./AppProvider";
 import { BalanceBadge } from "./BalanceBadge";
 import { useI18n } from "@/i18n/client";
+import { PromoVideo } from "./PromoVideo";
 import { payoutVars } from "@/lib/payoutCopy";
 import { formatLtrDate, formatNumber, usd } from "@/lib/format";
 
@@ -152,6 +153,8 @@ export function HomeOverview() {
         </article>
       </div>
     </section>
+
+    <PromoVideo />
 
     <section aria-labelledby="wheel-preview-title" className="mx-auto max-w-[1240px] px-4 py-12 sm:px-6 lg:py-16">
       <div className="grid gap-6 lg:grid-cols-[0.85fr_1.15fr] lg:items-start">
